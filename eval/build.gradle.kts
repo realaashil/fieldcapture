@@ -49,6 +49,24 @@ tasks.named<JavaExec>("run") {
     systemProperty("fieldcapture.reportDir", rootProject.file("docs").absolutePath)
 }
 
+// ./gradlew :eval:samples -Pgemini  — regenerate the 3 sample job records in docs/sample-records/
+//   by running the real production pipeline (Gemini extraction) over the seeded fixtures.
+tasks.register<JavaExec>("samples") {
+    group = "application"
+    description = "Generate docs/sample-records/*.json from the real pipeline (needs -Pgemini)."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("com.fieldcapture.eval.SampleRecordsKt")
+    val localProps = rootProject.file("local.properties")
+    if (localProps.exists()) {
+        val p = Properties()
+        localProps.inputStream().use { p.load(it) }
+        p.getProperty("gemini_api_key")?.let { key -> environment("GEMINI_API_KEY", key) }
+        p.getProperty("gemini_model")?.let { m -> environment("GEMINI_MODEL", m) }
+    }
+    systemProperty("fieldcapture.fixtures", rootProject.file("eval/fixtures").absolutePath)
+    systemProperty("fieldcapture.samplesDir", rootProject.file("docs/sample-records").absolutePath)
+}
+
 tasks.test {
     useJUnitPlatform()
 }

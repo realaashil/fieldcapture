@@ -1,0 +1,75 @@
+{
+    "jobId": "job-2026-12-08-anderson",
+    "createdAt": "2026-12-08T09:14:00Z",
+    "site": "Anderson residence — 142 Birch Ln, utility closet",
+    "captures": [
+        {
+            "intent": "nameplate",
+            "transcript": "capture nameplate",
+            "objects": [
+                {
+                    "name": {
+                        "value": "Water Heater Nameplate",
+                        "confidence": 0.99
+                    },
+                    "category": {
+                        "value": "equipment",
+                        "confidence": 0.99
+                    },
+                    "fields": {
+                        "make": {
+                            "value": "Rheem",
+                            "confidence": 0.99
+                        },
+                        "model": {
+                            "value": "XE40M06ST45U1",
+                            "confidence": 0.99
+                        },
+                        "serial": {
+                            "value": "1609R123456",
+                            "confidence": 0.99
+                        },
+                        "manufacture_date": {
+                            "value": "2016-09",
+                            "confidence": 0.99
+                        },
+                        "capacity": {
+                            "value": "40 GAL",
+                            "confidence": 0.99
+                        },
+                        "electrical": {
+                            "value": "240V 4500W",
+                            "confidence": 0.99
+                        }
+                    }
+                }
+            ],
+            "evidence": [
+                {
+                    "frameId": "np-rheem-a.jpg",
+                    "timeUs": 0,
+                    "qualityScore": 1.0
+                },
+                {
+                    "frameId": "np-rheem-b.jpg",
+                    "timeUs": 200000,
+                    "qualityScore": 1.0
+                },
+                {
+                    "frameId": "np-rheem-c.jpg",
+                    "timeUs": 400000,
+                    "qualityScore": 1.0
+                }
+            ]
+        }
+    ],
+    "lineItems": [
+        {
+            "code": "REMOVE_REPLACE_WATER_HEATER",
+            "description": "Remove and replace water heater",
+            "quantity": 1.0,
+            "unit": "each",
+            "rationale": "object: Water Heater Nameplate"
+        }
+    ]
+}

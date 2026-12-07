@@ -1,0 +1,196 @@
+{
+    "jobId": "job-2026-12-08-delgado",
+    "createdAt": "2026-12-08T11:40:00Z",
+    "site": "Delgado residence — 88 Marsh St, supply-line failure",
+    "captures": [
+        {
+            "intent": "damage kitchen north wall",
+            "transcript": "capture damage kitchen north wall",
+            "objects": [
+                {
+                    "name": {
+                        "value": "water staining on drywall",
+                        "confidence": 0.99
+                    },
+                    "category": {
+                        "value": "damage",
+                        "confidence": 0.98
+                    },
+                    "fields": {
+                        "room": {
+                            "value": "kitchen",
+                            "confidence": 0.99
+                        },
+                        "surface": {
+                            "value": "north wall",
+                            "confidence": 0.99
+                        },
+                        "damage_type": {
+                            "value": "water staining",
+                            "confidence": 0.98
+                        },
+                        "rough_size_sqft": {
+                            "value": "6",
+                            "confidence": 0.97
+                        },
+                        "text": {
+                            "value": "KITCHEN - NORTH WALL water staining on drywall approx 3 ft x 2 ft (6 sq ft) drywall soft to touch",
+                            "confidence": 0.99
+                        }
+                    }
+                }
+            ],
+            "evidence": [
+                {
+                    "frameId": "dmg-kitchen-a.jpg",
+                    "timeUs": 0,
+                    "qualityScore": 1.0
+                },
+                {
+                    "frameId": "dmg-kitchen-b.jpg",
+                    "timeUs": 200000,
+                    "qualityScore": 1.0
+                },
+                {
+                    "frameId": "dmg-kitchen-c.jpg",
+                    "timeUs": 400000,
+                    "qualityScore": 1.0
+                }
+            ]
+        },
+        {
+            "intent": "damage bathroom ceiling",
+            "transcript": "capture damage bathroom ceiling",
+            "objects": [
+                {
+                    "name": {
+                        "value": "bathroom ceiling mold damage",
+                        "confidence": 0.99
+                    },
+                    "category": {
+                        "value": "damage",
+                        "confidence": 0.99
+                    },
+                    "fields": {
+                        "room": {
+                            "value": "bathroom",
+                            "confidence": 0.99
+                        },
+                        "surface": {
+                            "value": "ceiling",
+                            "confidence": 0.99
+                        },
+                        "damage_type": {
+                            "value": "mold growth, black spotting, moisture from roof leak",
+                            "confidence": 0.99
+                        },
+                        "rough_size_sqft": {
+                            "value": "9",
+                            "confidence": 0.95
+                        },
+                        "text": {
+                            "value": "BATHROOM - CEILING mold growth, black spotting approx 3 ft x 3 ft (9 sq ft) moisture from roof leak",
+                            "confidence": 0.99
+                        }
+                    }
+                }
+            ],
+            "evidence": [
+                {
+                    "frameId": "dmg-bath-a.jpg",
+                    "timeUs": 0,
+                    "qualityScore": 1.0
+                },
+                {
+                    "frameId": "dmg-bath-b.jpg",
+                    "timeUs": 200000,
+                    "qualityScore": 1.0
+                },
+                {
+                    "frameId": "dmg-bath-c.jpg",
+                    "timeUs": 400000,
+                    "qualityScore": 1.0
+                }
+            ]
+        }
+    ],
+    "lineItems": [
+        {
+            "code": "REMOVE_REPLACE_DRYWALL",
+            "description": "Remove and replace drywall",
+            "quantity": 6.0,
+            "unit": "sqft",
+            "rationale": "material: north wall"
+        },
+        {
+            "code": "ANTIMICROBIAL_TREATMENT",
+            "description": "Apply antimicrobial treatment",
+            "quantity": 6.0,
+            "unit": "sqft",
+            "rationale": "moisture/microbial risk"
+        },
+        {
+            "code": "AIR_MOVER",
+            "description": "Air mover (per unit per day)",
+            "quantity": 3.0,
+            "unit": "day",
+            "rationale": "structural drying"
+        },
+        {
+            "code": "DEHUMIDIFIER",
+            "description": "Dehumidifier (per unit per day)",
+            "quantity": 3.0,
+            "unit": "day",
+            "rationale": "structural drying"
+        },
+        {
+            "code": "DEBRIS_HAULING",
+            "description": "Haul away debris",
+            "quantity": 1.0,
+            "unit": "each",
+            "rationale": "dispose of removed material"
+        },
+        {
+            "code": "REMOVE_REPLACE_CEILING_DRYWALL",
+            "description": "Remove and replace ceiling drywall",
+            "quantity": 9.0,
+            "unit": "sqft",
+            "rationale": "material: ceiling"
+        },
+        {
+            "code": "ANTIMICROBIAL_TREATMENT",
+            "description": "Apply antimicrobial treatment",
+            "quantity": 9.0,
+            "unit": "sqft",
+            "rationale": "moisture/microbial risk"
+        },
+        {
+            "code": "AIR_MOVER",
+            "description": "Air mover (per unit per day)",
+            "quantity": 3.0,
+            "unit": "day",
+            "rationale": "structural drying"
+        },
+        {
+            "code": "DEHUMIDIFIER",
+            "description": "Dehumidifier (per unit per day)",
+            "quantity": 3.0,
+            "unit": "day",
+            "rationale": "structural drying"
+        },
+        {
+            "code": "CONTAINMENT_BARRIER",
+            "description": "Erect containment barrier",
+            "quantity": 1.0,
+            "unit": "each",
+            "rationale": "contain mold during remediation"
+        },
+        {
+            "code": "DEBRIS_HAULING",
+            "description": "Haul away debris",
+            "quantity": 1.0,
+            "unit": "each",
+            "rationale": "dispose of removed material"
+        }
+    ]
+}
