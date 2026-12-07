@@ -1,0 +1,27 @@
+# Android / Gradle / Kotlin
+.gradle/
+build/
+*/build/
+local.properties
+captures/
+.cxx/
+
+# IntelliJ / Android Studio
+*.iml
+.idea/
+!.idea/  # keep nothing by default
+
+# Secrets & local config — never commit API keys
+secrets.properties
+*.keystore
+*.jks
+.env
+.env.*
+local-eval-data/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Tooling installed locally (not part of the repo)
+/tools/
