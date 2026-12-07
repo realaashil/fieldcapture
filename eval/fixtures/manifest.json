@@ -1,0 +1,162 @@
+{
+  "scenes": [
+    {
+      "id": "np-rheem-normal",
+      "intent": "nameplate",
+      "transcript": "capture nameplate",
+      "lighting": "normal",
+      "expected": { "make": "Rheem", "model": "XE40M06ST45U1", "serial": "1609R123456", "manufacture_date": "2016-09" },
+      "frames": [
+        { "file": "np-rheem-a.jpg", "usable": true },
+        { "file": "np-rheem-b.jpg", "usable": true },
+        { "file": "np-rheem-c.jpg", "usable": true },
+        { "file": "np-rheem-e.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "np-rheem-low",
+      "intent": "nameplate",
+      "transcript": "capture nameplate",
+      "lighting": "low",
+      "expected": { "make": "Rheem", "model": "XE40M06ST45U1", "serial": "1609R123456", "manufacture_date": "2016-09" },
+      "frames": [
+        { "file": "np-rheem-d1.jpg", "usable": false },
+        { "file": "np-rheem-d2.jpg", "usable": false },
+        { "file": "np-rheem-d3.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "np-carrier-normal",
+      "intent": "nameplate",
+      "transcript": "capture nameplate",
+      "lighting": "normal",
+      "expected": { "make": "Carrier", "model": "58STA070", "serial": "2109A045612", "manufacture_date": "2021-09" },
+      "frames": [
+        { "file": "np-carrier-a.jpg", "usable": true },
+        { "file": "np-carrier-b.jpg", "usable": true },
+        { "file": "np-carrier-c.jpg", "usable": true },
+        { "file": "np-carrier-e.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "np-carrier-low",
+      "intent": "nameplate",
+      "transcript": "capture nameplate",
+      "lighting": "low",
+      "expected": { "make": "Carrier", "model": "58STA070", "serial": "2109A045612", "manufacture_date": "2021-09" },
+      "frames": [
+        { "file": "np-carrier-d1.jpg", "usable": false },
+        { "file": "np-carrier-d2.jpg", "usable": false },
+        { "file": "np-carrier-d3.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "dmg-kitchen-normal",
+      "intent": "damage kitchen north wall",
+      "transcript": "capture damage kitchen north wall",
+      "lighting": "normal",
+      "expected": { "room": "kitchen", "surface": "north wall", "damage_type": "water staining", "rough_size_sqft": "6" },
+      "frames": [
+        { "file": "dmg-kitchen-a.jpg", "usable": true },
+        { "file": "dmg-kitchen-b.jpg", "usable": true },
+        { "file": "dmg-kitchen-c.jpg", "usable": true },
+        { "file": "dmg-kitchen-e.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "dmg-kitchen-low",
+      "intent": "damage kitchen north wall",
+      "transcript": "capture damage kitchen north wall",
+      "lighting": "low",
+      "expected": { "room": "kitchen", "surface": "north wall", "damage_type": "water staining", "rough_size_sqft": "6" },
+      "frames": [
+        { "file": "dmg-kitchen-d1.jpg", "usable": false },
+        { "file": "dmg-kitchen-d2.jpg", "usable": false },
+        { "file": "dmg-kitchen-d3.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "dmg-bath-normal",
+      "intent": "damage bathroom ceiling",
+      "transcript": "capture damage bathroom ceiling",
+      "lighting": "normal",
+      "expected": { "room": "bathroom", "surface": "ceiling", "damage_type": "mold", "rough_size_sqft": "9" },
+      "frames": [
+        { "file": "dmg-bath-a.jpg", "usable": true },
+        { "file": "dmg-bath-b.jpg", "usable": true },
+        { "file": "dmg-bath-c.jpg", "usable": true },
+        { "file": "dmg-bath-e.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "dmg-bath-low",
+      "intent": "damage bathroom ceiling",
+      "transcript": "capture damage bathroom ceiling",
+      "lighting": "low",
+      "expected": { "room": "bathroom", "surface": "ceiling", "damage_type": "mold", "rough_size_sqft": "9" },
+      "frames": [
+        { "file": "dmg-bath-d1.jpg", "usable": false },
+        { "file": "dmg-bath-d2.jpg", "usable": false },
+        { "file": "dmg-bath-d3.jpg", "usable": true }
+      ]
+    },
+    {
+      "id": "np-rheem-degraded",
+      "intent": "nameplate",
+      "transcript": "capture nameplate",
+      "lighting": "degraded",
+      "expected": { "make": "Rheem", "model": "XE40M06ST45U1", "serial": "1609R123456", "manufacture_date": "2016-09" },
+      "frames": [
+        { "file": "np-rheem-blur.jpg", "usable": false },
+        { "file": "np-rheem-glare.jpg", "usable": false }
+      ]
+    },
+    {
+      "id": "np-carrier-degraded",
+      "intent": "nameplate",
+      "transcript": "capture nameplate",
+      "lighting": "degraded",
+      "expected": { "make": "Carrier", "model": "58STA070", "serial": "2109A045612", "manufacture_date": "2021-09" },
+      "frames": [
+        { "file": "np-carrier-blur.jpg", "usable": false },
+        { "file": "np-carrier-glare.jpg", "usable": false }
+      ]
+    },
+    {
+      "id": "dmg-kitchen-degraded",
+      "intent": "damage kitchen north wall",
+      "transcript": "capture damage kitchen north wall",
+      "lighting": "degraded",
+      "expected": { "room": "kitchen", "surface": "north wall", "damage_type": "water staining", "rough_size_sqft": "6" },
+      "frames": [
+        { "file": "dmg-kitchen-blur.jpg", "usable": false },
+        { "file": "dmg-kitchen-glare.jpg", "usable": false }
+      ]
+    },
+    {
+      "id": "dmg-bath-degraded",
+      "intent": "damage bathroom ceiling",
+      "transcript": "capture damage bathroom ceiling",
+      "lighting": "degraded",
+      "expected": { "room": "bathroom", "surface": "ceiling", "damage_type": "mold", "rough_size_sqft": "9" },
+      "frames": [
+        { "file": "dmg-bath-blur.jpg", "usable": false },
+        { "file": "dmg-bath-glare.jpg", "usable": false }
+      ]
+    },
+    {
+      "id": "junk",
+      "intent": "gate-negative",
+      "lighting": "normal",
+      "expected": {},
+      "frames": [
+        { "file": "junk-flat.jpg", "usable": false },
+        { "file": "junk-dark.jpg", "usable": false },
+        { "file": "junk-far1.jpg", "usable": false },
+        { "file": "junk-far2.jpg", "usable": false },
+        { "file": "junk-motion.jpg", "usable": false },
+        { "file": "junk-gradient.jpg", "usable": false }
+      ]
+    }
+  ]
+}

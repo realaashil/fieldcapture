@@ -25,3 +25,6 @@ Thumbs.db
 
 # Tooling installed locally (not part of the repo)
 /tools/
+
+# Generated eval fixture frames (recreate with eval/fixtures/generate.sh)
+eval/fixtures/*.jpg
