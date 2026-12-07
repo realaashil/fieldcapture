@@ -1,0 +1,142 @@
+package com.fieldcapture.app.capture
+
+import android.app.Application
+import android.view.Surface
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.fieldcapture.app.dat.DatController
+import com.fieldcapture.app.dat.DemoExtractors
+import com.fieldcapture.domain.capture.CaptureOutcome
+import com.fieldcapture.domain.capture.CapturePipeline
+import com.fieldcapture.domain.extract.CapturedObject
+import com.fieldcapture.domain.job.Capture
+import com.fieldcapture.domain.job.JobRecord
+import com.fieldcapture.domain.job.JobRecordJson
+import com.fieldcapture.domain.job.LineItem
+import java.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Drives the FieldCapture demo: brings up the DAT mock (streaming the bundled
+ * walk-through video), feeds frames into the :domain [CapturePipeline], and exposes
+ * [CaptureUiState] for the Compose UI.
+ *
+ * The device/session/stream lifecycle lives in [DatController]; this view model owns the
+ * accumulated [JobRecord] and runs the core loop on each spoken [capture].
+ */
+class CaptureViewModel(application: Application) : AndroidViewModel(application) {
+
+    protected val _uiState = MutableStateFlow(CaptureUiState(extractorLabel = DemoExtractors.LABEL))
+    val uiState: StateFlow<CaptureUiState> = _uiState.asStateFlow()
+
+    private val controller = DatController(application, viewModelScope)
+
+    // The accumulating job record across captures — the app's primary deliverable.
+    private val jobId = "job-${System.currentTimeMillis()}"
+    private val createdAt = Instant.now().toString()
+    private val captures = mutableListOf<Capture>()
+    private val lineItems = mutableListOf<LineItem>()
+
+    init {
+        // Mirror the DAT lifecycle (session/device/status/error) into the screen state, keeping the
+        // view-model-owned capture results intact.
+        viewModelScope.launch {
+            controller.status.collect { s ->
+                _uiState.update {
+                    it.copy(
+                        session = s.session,
+                        device = s.device,
+                        statusLine = s.statusLine,
+                        error = s.error,
+                    )
+                }
+            }
+        }
+    }
+
+    /** One-tap demo bring-up: enable mock, pair, power on + don, set the bundled video feed, start session + stream. */
+    fun runDemo() = controller.runDemo()
+
+    /** Create + start a DAT session against the paired mock device. */
+    fun startSession() = controller.startSession()
+
+    /** Stop the session and release the stream. */
+    fun endSession() = controller.endSession()
+
+    /** Live-preview surface from the UI's SurfaceView (null on destroy). */
+    fun setSurface(surface: Surface?) = controller.setSurface(surface)
+
+    /** Demo the disconnect -> recovery path (stops the mock mid-stream; the app rebuilds the session). */
+    fun simulateDisconnect() = controller.simulateDisconnect()
+
+    /** Dismiss the current error. */
+    fun clearError() { _uiState.update { it.copy(error = null) } }
+
+    /** Run the core loop over the current frame window for a spoken command transcript. */
+    fun capture(transcript: String) {
+        if (_uiState.value.busy) return
+        _uiState.update { it.copy(busy = true, retakeHint = null) }
+        viewModelScope.launch {
+            val frames = controller.snapshotFrames()
+            val outcome = withContext(Dispatchers.Default) {
+                CapturePipeline(extractor = DemoExtractors.forTranscript(transcript))
+                    .run(transcript, frames)
+            }
+            when (outcome) {
+                is CaptureOutcome.Captured -> {
+                    captures += outcome.capture
+                    lineItems += outcome.lineItems
+                    val card = CaptureCardUi(
+                        intent = outcome.capture.intent ?: transcript,
+                        objects = outcome.capture.objects.map { it.toUi() },
+                        evidenceCount = outcome.capture.evidence.size,
+                        lineItems = outcome.lineItems.map { it.toUi() },
+                    )
+                    _uiState.update {
+                        it.copy(
+                            busy = false,
+                            retakeHint = null,
+                            captures = it.captures + card,
+                            jobJson = encodeJob(),
+                        )
+                    }
+                }
+                is CaptureOutcome.Retake -> {
+                    _uiState.update { it.copy(busy = false, retakeHint = outcome.reason) }
+                }
+            }
+        }
+    }
+
+    private fun encodeJob(): String =
+        JobRecordJson.encode(
+            JobRecord(
+                jobId = jobId,
+                createdAt = createdAt,
+                captures = captures.toList(),
+                lineItems = lineItems.toList(),
+            ),
+        )
+
+    private fun CapturedObject.toUi(): CapturedObjectUi =
+        CapturedObjectUi(
+            name = name.value ?: "object",
+            confidence = name.confidence,
+            category = category?.value,
+            fields = fields.entries.map { (k, v) -> FieldUi(k, v.value ?: "", v.confidence) },
+        )
+
+    private fun LineItem.toUi(): LineItemUi =
+        LineItemUi(code = code, description = description, quantity = quantity, unit = unit, rationale = rationale)
+
+    override fun onCleared() {
+        super.onCleared()
+        controller.dispose()
+    }
+}
