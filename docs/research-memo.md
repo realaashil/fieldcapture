@@ -32,20 +32,41 @@
 Confirmed from docs, plus findings gathered from the DAT GitHub issues/discussions (to be verified
 first-hand during the spike; marked *community* where not yet confirmed):
 
-- The Mock Device Kit's documented UI covers **camera only** — no mic/audio/speech simulation — yet
-  the MockDevice **MCP** tool list mentions "simulate speech." A discrepancy worth pinning down: if
-  the MCP path really injects speech, the whole demo could be made reproducible/hands-free.
+- The Mock Device Kit's UI covers **camera only** for *media* — **no mic/audio/speech** control
+  (confirmed on-emulator), so voice stays on the phone mic. But the panel also exposes device
+  **state** (Power / Donned / Unfolded), **captouch** (Tap / Tap-and-hold), a **camera-source**
+  picker (Front camera / Back camera / **Video file** — our deterministic H.265 path), and a
+  **"Simulate DAT app update-required error"** button. The MCP "simulate speech" claim stays
+  unconfirmed — there is no speech anywhere in the mock UI.
 - On Android the mock needs **manually transcoded H.265** video (iOS auto-converts). `VideoQuality`
   presets don't state which dimension is width vs height.
-- **Temple-tap (captouch) is not exposed to apps** (*community*, #142) — the natural hands-free
-  start/stop gesture isn't available; we trigger via voice instead.
+- **Captouch IS exposed in DAT 1.1.0** (corrects *community* #142): the mock injects **Tap** and
+  **Tap-and-hold** events to the app (verified on-emulator). A temple-tap *could* drive hands-free
+  start/stop; we still default to voice (it carries room/surface arguments) but tap/tap-hold is a
+  viable pause/stop control.
 - The **Android `CameraAccess` sample reportedly fails to start the camera at random** (*community*,
-  #142) — a reliability risk for the live demo; the session-recovery path doubles as mitigation.
+  #142) — **did not reproduce** in our spike (session started and streamed on the first try); it was
+  a single run, so the session-recovery path still doubles as mitigation.
 - Experimental **full-res standalone photo** exists but can't run during streaming, allows one
   capture at a time, and **can fail at startup → documented "wait for STARTED under a timeout, else
   removeCamera/addCamera and retry once"** (#63/#119). Useful pattern even for the stream path.
 - Real-device **capture latency ≈ 700–1200 ms** per still (*community*, seeit.ai DAT writeup) — a
   reference point our emulator latency numbers must be read against.
+
+### Spike findings (first-hand, on the emulator — 2026-12-07)
+
+- **End-to-end validated.** Built the `CameraAccess` sample, installed it on an API-37 x86_64
+  emulator, enabled MockDeviceKit, paired mock Ray-Ban Meta, and **streamed the camera through a DAT
+  `DeviceSession`** (Session: started → Stream: streaming) with **registration auto-completed and no
+  Meta AI app**. De-risks the project's single biggest assumption.
+- **A session won't start unless the device is "donned" (worn).** With Power on but not donned, the
+  SDK returns `START_ERROR_DEVICE_UNAVAILABLE` and logs `Device not worn - donned=false`. The app
+  must gate session start on worn+unfolded state and cue the tech to put the glasses on — an
+  undocumented but hard requirement.
+- **Build needs a real JDK 21.** The box's system Java 21 is a **JRE (no `javac`)** and Android
+  Studio's JBR is **JDK 25** (too new for AGP 8.11); a full **JDK 21** is the clean fix — a concrete
+  gotcha for the <10-min setup. Placeholder `mwdat_application_id=0` / `client_token=0` build and run
+  fine for a mock-only debug build (no app attestation).
 
 **Closest prior art (no OSS equivalent of FieldCapture exists):** the seeit.ai "Ambient Intelligence
 on DAT" writeup (same SDK, different purpose); generic smart-glasses OCR/assistive projects

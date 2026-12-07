@@ -76,15 +76,21 @@ extractor module lands.
 
 | Area | State |
 |------|-------|
-| Repo + Gradle + `:domain` module | 🟡 scaffolding |
-| Voice command parser | 🟡 in progress (TDD) |
-| Quality gate + best-frame selection | ⬜ not started |
-| Extraction (Gemini Flash) + confidence | ⬜ not started |
-| Job record + line items | ⬜ not started |
-| DAT session lifecycle + disconnect recovery | ⬜ blocked on Android SDK |
+| Repo + Gradle + `:domain` module | ✅ building & tested (39 tests) |
+| Voice command parser | ✅ done (10 tests) |
+| Quality gate + best-frame selection | ✅ done (21 tests) |
+| Extraction model (generic, VLM-driven, open objects) | 🟡 model + line-item mapping done; Gemini client pending |
+| Job record + line items | 🟡 catalogue + generic mapper done; JSON record pending |
+| DAT mock spike (build → stream through emulator) | ✅ validated end-to-end (see memo) |
+| DAT session lifecycle + disconnect recovery | 🟡 spike done; our SessionManager pending |
 | Offline queue | ⬜ not started |
 | Eval harness + report | ⬜ not started |
 | Stretch: size-without-depth, cost & latency | ⬜ not started |
+
+**Extraction is deliberately generic:** the VLM finds any number of objects, names each
+itself, and fills an open set of scored fields — the app code has no nameplate/damage/note
+types. On-device OCR and SAM2 (for size) were researched and deferred; VLM-only for now,
+behind a pluggable `Extractor` interface.
 
 ## What I'd do with two more weeks
 
