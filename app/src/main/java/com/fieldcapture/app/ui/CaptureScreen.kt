@@ -21,7 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -29,6 +31,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +75,8 @@ data class CaptureActions(
     val onSetSurface: (Surface?) -> Unit = {},
     val onClearError: () -> Unit = {},
     val onSetOnline: (Boolean) -> Unit = {},
+    val onStartVoice: () -> Unit = {},
+    val onStopVoice: () -> Unit = {},
 )
 
 private val QUICK_COMMANDS = listOf(
@@ -365,6 +370,10 @@ private fun ConnectivityRow(state: CaptureUiState, actions: CaptureActions) {
 private fun CaptureInputSection(state: CaptureUiState, actions: CaptureActions) {
     var text by remember { mutableStateOf("capture nameplate") }
     val canCapture = state.session == SessionPhase.STREAMING && !state.busy
+    // Reflect the live transcript into the field while listening, so the tech sees what was heard.
+    LaunchedEffect(state.partialTranscript) {
+        state.partialTranscript?.takeIf { it.isNotBlank() }?.let { text = it }
+    }
     Card {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -375,6 +384,31 @@ private fun CaptureInputSection(state: CaptureUiState, actions: CaptureActions) 
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier.weight(1f),
+                )
+                FilledTonalIconButton(
+                    onClick = { if (state.listening) actions.onStopVoice() else actions.onStartVoice() },
+                    enabled = canCapture || state.listening,
+                    modifier = Modifier.padding(start = 8.dp),
+                ) {
+                    Icon(
+                        if (state.listening) Icons.Filled.Stop else Icons.Filled.Mic,
+                        contentDescription = if (state.listening) "Stop listening" else "Speak a command",
+                        tint = if (state.listening) Color(0xFFC62828) else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            if (state.listening) {
+                Text(
+                    "● Listening — say \"capture nameplate\", \"capture damage…\", or \"note: …\"",
+                    fontSize = 12.sp,
+                    color = Color(0xFFC62828),
+                    fontWeight = FontWeight.Medium,
+                )
+            } else if (!state.voiceAvailable) {
+                Text(
+                    "Voice input isn't available on this device (bare emulator) — type or tap a command below.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

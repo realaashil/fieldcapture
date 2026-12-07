@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.fieldcapture.app.BuildConfig
 import com.fieldcapture.app.dat.DatController
 import com.fieldcapture.app.extract.GeminiExtractor
+import com.fieldcapture.app.voice.VoiceInput
 import com.fieldcapture.domain.capture.CaptureOutcome
 import com.fieldcapture.domain.capture.CapturePipeline
 import com.fieldcapture.domain.capture.SelectResult
@@ -54,6 +55,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     // and extracted on reconnect, so nothing is lost across a signal drop or a process restart.
     private val queue = FileCaptureQueue(File(application.filesDir, "capture-queue"))
 
+    // Phone-mic STT for the three hands-free commands (falls back to typed/tapped commands where
+    // no recognizer exists, e.g. a bare emulator).
+    private val voiceInput = VoiceInput(application)
+
     // The accumulating job record across captures — the app's primary deliverable.
     private val jobId = "job-${System.currentTimeMillis()}"
     private val createdAt = Instant.now().toString()
@@ -64,7 +69,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         // Surface any captures left queued from a previous run (process-death durability) and,
         // if we're online, drain that backlog now — a relaunch with connectivity back uploads
         // everything that was captured offline, without re-capturing.
-        _uiState.update { it.copy(queuedCount = queue.size()) }
+        _uiState.update { it.copy(queuedCount = queue.size(), voiceAvailable = voiceInput.available) }
         if (_uiState.value.online && queue.size() > 0) drainQueue()
 
         // Mirror the DAT lifecycle (session/device/status/error) into the screen state, keeping the
@@ -136,6 +141,36 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Start phone-mic STT; the recognized transcript is parsed + captured just like a typed one. */
+    fun startListening() {
+        if (!voiceInput.available) {
+            _uiState.update { it.copy(error = "Voice input isn't available on this device — type or tap a command.") }
+            return
+        }
+        _uiState.update { it.copy(listening = true, partialTranscript = "") }
+        try {
+            voiceInput.start(
+                onPartial = { partial -> _uiState.update { it.copy(partialTranscript = partial) } },
+                onFinal = { transcript ->
+                    _uiState.update { it.copy(listening = false, partialTranscript = null) }
+                    capture(transcript)
+                },
+                onError = { message ->
+                    _uiState.update { it.copy(listening = false, partialTranscript = null, error = message) }
+                },
+            )
+        } catch (e: Exception) {
+            // A flaky recognizer must never take the UI down.
+            _uiState.update { it.copy(listening = false, partialTranscript = null, error = "Couldn't start voice: ${e.message}") }
+        }
+    }
+
+    /** Stop listening without capturing. */
+    fun stopListening() {
+        voiceInput.stop()
+        _uiState.update { it.copy(listening = false, partialTranscript = null) }
+    }
+
     /** Toggle simulated connectivity. Going back online drains the offline queue. */
     fun setOnline(online: Boolean) {
         _uiState.update { it.copy(online = online) }
@@ -199,6 +234,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        voiceInput.stop()
         controller.dispose()
     }
 }

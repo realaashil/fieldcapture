@@ -64,4 +64,10 @@ data class CaptureUiState(
     val online: Boolean = true,
     /** Captures recorded while offline and awaiting extraction — drained on reconnect. */
     val queuedCount: Int = 0,
+    /** Whether phone-mic STT is available on this device (false on a bare emulator). */
+    val voiceAvailable: Boolean = false,
+    /** True while the mic is listening for a command. */
+    val listening: Boolean = false,
+    /** Live partial transcript shown while listening; null when idle. */
+    val partialTranscript: String? = null,
 )
