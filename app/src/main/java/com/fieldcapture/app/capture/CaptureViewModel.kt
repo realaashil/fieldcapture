@@ -9,11 +9,15 @@ import com.fieldcapture.app.dat.DatController
 import com.fieldcapture.app.extract.GeminiExtractor
 import com.fieldcapture.domain.capture.CaptureOutcome
 import com.fieldcapture.domain.capture.CapturePipeline
+import com.fieldcapture.domain.capture.SelectResult
 import com.fieldcapture.domain.extract.CapturedObject
 import com.fieldcapture.domain.job.Capture
 import com.fieldcapture.domain.job.JobRecord
 import com.fieldcapture.domain.job.JobRecordJson
 import com.fieldcapture.domain.job.LineItem
+import com.fieldcapture.domain.queue.FileCaptureQueue
+import com.fieldcapture.domain.queue.QueueProcessor
+import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +48,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         apiKey = BuildConfig.GEMINI_API_KEY,
         model = BuildConfig.GEMINI_MODEL,
     )
+    private val pipeline = CapturePipeline(extractor = extractor)
+
+    // Durable offline queue: captures taken while "offline" are persisted here (frames + evidence)
+    // and extracted on reconnect, so nothing is lost across a signal drop or a process restart.
+    private val queue = FileCaptureQueue(File(application.filesDir, "capture-queue"))
 
     // The accumulating job record across captures — the app's primary deliverable.
     private val jobId = "job-${System.currentTimeMillis()}"
@@ -52,6 +61,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     private val lineItems = mutableListOf<LineItem>()
 
     init {
+        // Surface any captures left queued from a previous run (process-death durability) and,
+        // if we're online, drain that backlog now — a relaunch with connectivity back uploads
+        // everything that was captured offline, without re-capturing.
+        _uiState.update { it.copy(queuedCount = queue.size()) }
+        if (_uiState.value.online && queue.size() > 0) drainQueue()
+
         // Mirror the DAT lifecycle (session/device/status/error) into the screen state, keeping the
         // view-model-owned capture results intact.
         viewModelScope.launch {
@@ -86,44 +101,79 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     /** Dismiss the current error. */
     fun clearError() { _uiState.update { it.copy(error = null) } }
 
-    /** Run the core loop over the current frame window for a spoken command transcript. */
+    /**
+     * Run the core loop over the current frame window. The gate + best-frame selection run
+     * on-device (no network); only extraction needs the VLM. When "offline", a usable capture
+     * is persisted to the durable queue and extracted later on reconnect — nothing is lost.
+     */
     fun capture(transcript: String) {
         if (_uiState.value.busy) return
         _uiState.update { it.copy(busy = true, retakeHint = null) }
         viewModelScope.launch {
             val frames = controller.snapshotFrames()
-            val outcome = try {
-                withContext(Dispatchers.Default) {
-                    CapturePipeline(extractor = extractor).run(transcript, frames)
-                }
-            } catch (e: Exception) {
-                _uiState.update { it.copy(busy = false, error = "Extraction failed: ${e.message}") }
-                return@launch
-            }
-            when (outcome) {
-                is CaptureOutcome.Captured -> {
-                    captures += outcome.capture
-                    lineItems += outcome.lineItems
-                    val card = CaptureCardUi(
-                        intent = outcome.capture.intent ?: transcript,
-                        objects = outcome.capture.objects.map { it.toUi() },
-                        evidenceCount = outcome.capture.evidence.size,
-                        lineItems = outcome.lineItems.map { it.toUi() },
-                    )
-                    _uiState.update {
-                        it.copy(
-                            busy = false,
-                            retakeHint = null,
-                            captures = it.captures + card,
-                            jobJson = encodeJob(),
-                        )
+            when (val selected = withContext(Dispatchers.Default) { pipeline.gateAndSelect(transcript, frames) }) {
+                is SelectResult.Retake ->
+                    _uiState.update { it.copy(busy = false, retakeHint = selected.reason) }
+
+                is SelectResult.Ready -> {
+                    if (!_uiState.value.online) {
+                        queue.enqueue(selected.transcript, selected.intent, selected.images, selected.evidence)
+                        _uiState.update {
+                            it.copy(busy = false, retakeHint = null, queuedCount = queue.size())
+                        }
+                        return@launch
                     }
-                }
-                is CaptureOutcome.Retake -> {
-                    _uiState.update { it.copy(busy = false, retakeHint = outcome.reason) }
+                    val captured = try {
+                        pipeline.finish(selected.intent, selected.transcript, selected.images, selected.evidence)
+                    } catch (e: Exception) {
+                        _uiState.update { it.copy(busy = false, error = "Extraction failed: ${e.message}") }
+                        return@launch
+                    }
+                    addCaptured(captured)
+                    _uiState.update { it.copy(busy = false, retakeHint = null) }
                 }
             }
         }
+    }
+
+    /** Toggle simulated connectivity. Going back online drains the offline queue. */
+    fun setOnline(online: Boolean) {
+        _uiState.update { it.copy(online = online) }
+        if (online) drainQueue()
+    }
+
+    /** Extract every queued capture (oldest first) and fold it into the job record. */
+    private fun drainQueue() {
+        if (queue.size() == 0 || _uiState.value.busy) return
+        _uiState.update { it.copy(busy = true, statusLine = "Draining ${queue.size()} queued capture(s)…") }
+        viewModelScope.launch {
+            val processed = try {
+                QueueProcessor(queue, pipeline).drain { captured -> addCaptured(captured) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(busy = false, error = "Queue drain failed: ${e.message}", queuedCount = queue.size()) }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    queuedCount = queue.size(),
+                    statusLine = if (processed.isEmpty()) it.statusLine else "Uploaded ${processed.size} queued capture(s)",
+                )
+            }
+        }
+    }
+
+    /** Fold one finished capture into the accumulating job record + UI. */
+    private fun addCaptured(outcome: CaptureOutcome.Captured) {
+        captures += outcome.capture
+        lineItems += outcome.lineItems
+        val card = CaptureCardUi(
+            intent = outcome.capture.intent ?: outcome.capture.transcript ?: "capture",
+            objects = outcome.capture.objects.map { it.toUi() },
+            evidenceCount = outcome.capture.evidence.size,
+            lineItems = outcome.lineItems.map { it.toUi() },
+        )
+        _uiState.update { it.copy(captures = it.captures + card, jobJson = encodeJob()) }
     }
 
     private fun encodeJob(): String =

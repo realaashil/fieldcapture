@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
                         onCapture = vm::capture,
                         onSetSurface = vm::setSurface,
                         onClearError = vm::clearError,
+                        onSetOnline = vm::setOnline,
                     ),
                 )
             }

@@ -29,6 +29,22 @@ sealed interface CaptureOutcome {
 }
 
 /**
+ * Output of the on-device half of the loop (gate + best-frame selection), which needs no
+ * network. [Ready] carries exactly what the deferred extraction step needs, so a capture
+ * taken offline can be queued now and extracted on reconnect.
+ */
+sealed interface SelectResult {
+    data class Ready(
+        val intent: String,
+        val transcript: String,
+        val images: List<ByteArray>,
+        val evidence: List<FrameEvidence>,
+    ) : SelectResult
+
+    data class Retake(val reason: String) : SelectResult
+}
+
+/**
  * The FieldCapture **core loop**, independent of Android/DAT and fully unit-testable:
  *
  *   spoken command + a window of frames
@@ -47,34 +63,49 @@ class CapturePipeline(
     private val mapper: LineItemMapper = LineItemMapper(),
     private val parser: CommandParser = CommandParser(),
 ) {
-    suspend fun run(transcript: String, frames: List<RawFrame>): CaptureOutcome {
-        val command = parser.parse(transcript)
-        val intent = intentLabel(command)
+    /** Full loop: gate + select, then (if usable frames) extract + map. Used on the online path. */
+    suspend fun run(transcript: String, frames: List<RawFrame>): CaptureOutcome =
+        when (val selected = gateAndSelect(transcript, frames)) {
+            is SelectResult.Retake -> CaptureOutcome.Retake(selected.reason)
+            is SelectResult.Ready -> finish(selected.intent, selected.transcript, selected.images, selected.evidence)
+        }
 
+    /**
+     * On-device half: parse the command, grade frames, and pick the best-frame evidence set.
+     * No network — so an offline capture can run this now and defer [finish] until reconnect.
+     */
+    fun gateAndSelect(transcript: String, frames: List<RawFrame>): SelectResult {
+        val intent = intentLabel(parser.parse(transcript))
         val candidates = frames.map { f ->
             FrameCandidate(item = f, timeUs = f.timeUs, report = qualityGate.assess(f.gray))
         }
         val selection = selector.select(candidates)
         if (selection.retakeNeeded) {
-            return CaptureOutcome.Retake(selection.reason ?: "retake needed")
+            return SelectResult.Retake(selection.reason ?: "retake needed")
         }
-
-        val extraction = extractor.extract(
-            ExtractionRequest(
-                images = selection.chosen.map { it.item.image },
-                intent = intent,
-                transcript = transcript,
-            ),
+        return SelectResult.Ready(
+            intent = intent,
+            transcript = transcript,
+            images = selection.chosen.map { it.item.image },
+            evidence = selection.chosen.map { FrameEvidence(it.item.id, it.timeUs, it.report.score) },
         )
-        val lineItems = mapper.map(extraction.objects)
-        val evidence = selection.chosen.map { FrameEvidence(it.item.id, it.timeUs, it.report.score) }
+    }
+
+    /** Network half: run the VLM on the chosen frames and map to draft line items. */
+    suspend fun finish(
+        intent: String,
+        transcript: String,
+        images: List<ByteArray>,
+        evidence: List<FrameEvidence>,
+    ): CaptureOutcome.Captured {
+        val extraction = extractor.extract(ExtractionRequest(images = images, intent = intent, transcript = transcript))
         val capture = Capture(
             intent = intent,
             transcript = transcript,
             objects = extraction.objects,
             evidence = evidence,
         )
-        return CaptureOutcome.Captured(capture, lineItems)
+        return CaptureOutcome.Captured(capture, mapper.map(extraction.objects))
     }
 
     /** A short, generic hint passed to the VLM and stored on the capture. */

@@ -38,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface as M3Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -70,6 +71,7 @@ data class CaptureActions(
     val onCapture: (String) -> Unit = {},
     val onSetSurface: (Surface?) -> Unit = {},
     val onClearError: () -> Unit = {},
+    val onSetOnline: (Boolean) -> Unit = {},
 )
 
 private val QUICK_COMMANDS = listOf(
@@ -111,6 +113,7 @@ fun CaptureScreen(state: CaptureUiState, actions: CaptureActions) {
             StatusSection(state)
             PreviewSection(state, actions)
             ControlsSection(state, actions)
+            ConnectivityRow(state, actions)
             CaptureInputSection(state, actions)
             SectionLabel("Captures")
             if (state.captures.isEmpty()) {
@@ -306,6 +309,51 @@ private fun ControlsSection(state: CaptureUiState, actions: CaptureActions) {
         }
         OutlinedButton(onClick = actions.onSimulateDisconnect, enabled = sessionLive) {
             Text("Simulate disconnect")
+        }
+    }
+}
+
+/* ---------------- Connectivity (offline queue) ---------------- */
+
+@Composable
+private fun ConnectivityRow(state: CaptureUiState, actions: CaptureActions) {
+    Card {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (state.online) "Online" else "Offline — captures are queued",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = if (state.online) MaterialTheme.colorScheme.onSurface else Color(0xFF8B1A10),
+                )
+                Text(
+                    if (state.online) "Captures extract immediately" else "They'll upload when you go back online",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (state.queuedCount > 0) {
+                M3Surface(color = Color(0xFFFFE0B2), shape = RoundedCornerShape(50)) {
+                    Text(
+                        "${state.queuedCount} queued",
+                        color = Color(0xFF8A4B00),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                Text("  ", fontSize = 12.sp)
+            }
+            Switch(
+                checked = state.online,
+                onCheckedChange = { actions.onSetOnline(it) },
+                enabled = !state.busy,
+            )
         }
     }
 }

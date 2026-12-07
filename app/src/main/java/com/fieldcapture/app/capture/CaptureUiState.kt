@@ -60,4 +60,8 @@ data class CaptureUiState(
     val error: String? = null,
     /** Honesty badge: which extractor produced the fields — "mock" (offline) or "gemini" (live VLM). */
     val extractorLabel: String = "mock",
+    /** Connectivity simulation: when false, captures are queued instead of extracted. */
+    val online: Boolean = true,
+    /** Captures recorded while offline and awaiting extraction — drained on reconnect. */
+    val queuedCount: Int = 0,
 )
