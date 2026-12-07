@@ -44,7 +44,7 @@ android {
         buildConfigField(
             "String",
             "GEMINI_MODEL",
-            "\"${localProperties.getProperty("gemini_model", "gemini-3.8-flash")}\"",
+            "\"${localProperties.getProperty("gemini_model", "gemini-2.5-flash")}\"",
         )
     }
 
