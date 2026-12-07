@@ -1,6 +1,9 @@
 package com.fieldcapture.domain.job
 
+import kotlinx.serialization.Serializable
+
 /** A single draft estimate line item mapped from what was observed. */
+@Serializable
 data class LineItem(
     val code: String,
     val description: String,

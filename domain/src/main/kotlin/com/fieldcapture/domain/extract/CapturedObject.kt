@@ -1,6 +1,9 @@
 package com.fieldcapture.domain.extract
 
+import kotlinx.serialization.Serializable
+
 /** A value extracted by the vision model, paired with a 0..1 confidence. */
+@Serializable
 data class Scored<out T>(val value: T?, val confidence: Double)
 
 /**
@@ -13,6 +16,7 @@ data class Scored<out T>(val value: T?, val confidence: Double)
  * to nameplates/damage/notes; the spoken command is only a soft intent hint to the
  * prompt. [FieldKeys] lists conventional keys the prompt asks for, but any key is allowed.
  */
+@Serializable
 data class CapturedObject(
     val name: Scored<String>,
     val category: Scored<String>? = null,
