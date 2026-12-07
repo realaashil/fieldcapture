@@ -4,8 +4,9 @@ import android.app.Application
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.fieldcapture.app.BuildConfig
 import com.fieldcapture.app.dat.DatController
-import com.fieldcapture.app.dat.DemoExtractors
+import com.fieldcapture.app.extract.GeminiExtractor
 import com.fieldcapture.domain.capture.CaptureOutcome
 import com.fieldcapture.domain.capture.CapturePipeline
 import com.fieldcapture.domain.extract.CapturedObject
@@ -32,10 +33,17 @@ import kotlinx.coroutines.withContext
  */
 class CaptureViewModel(application: Application) : AndroidViewModel(application) {
 
-    protected val _uiState = MutableStateFlow(CaptureUiState(extractorLabel = DemoExtractors.LABEL))
+    protected val _uiState = MutableStateFlow(CaptureUiState(extractorLabel = "gemini"))
     val uiState: StateFlow<CaptureUiState> = _uiState.asStateFlow()
 
     private val controller = DatController(application, viewModelScope)
+
+    // Real cloud VLM. Generic/open extraction — one extractor for every command; the transcript is
+    // passed through as an intent hint. Key + model come from local.properties via BuildConfig.
+    private val extractor = GeminiExtractor(
+        apiKey = BuildConfig.GEMINI_API_KEY,
+        model = BuildConfig.GEMINI_MODEL,
+    )
 
     // The accumulating job record across captures — the app's primary deliverable.
     private val jobId = "job-${System.currentTimeMillis()}"
@@ -84,9 +92,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(busy = true, retakeHint = null) }
         viewModelScope.launch {
             val frames = controller.snapshotFrames()
-            val outcome = withContext(Dispatchers.Default) {
-                CapturePipeline(extractor = DemoExtractors.forTranscript(transcript))
-                    .run(transcript, frames)
+            val outcome = try {
+                withContext(Dispatchers.Default) {
+                    CapturePipeline(extractor = extractor).run(transcript, frames)
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(busy = false, error = "Extraction failed: ${e.message}") }
+                return@launch
             }
             when (outcome) {
                 is CaptureOutcome.Captured -> {

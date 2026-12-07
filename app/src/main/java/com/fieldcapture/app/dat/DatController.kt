@@ -368,9 +368,9 @@ class DatController(
         }
     }
 
-    private fun onGrayFrame(gray: GrayFrame, timeUs: Long) {
+    private fun onGrayFrame(gray: GrayFrame, jpeg: ByteArray, timeUs: Long) {
         val id = synchronized(bufferLock) { frameCounter++ }
-        val raw = RawFrame(id = "f$id", timeUs = timeUs, gray = gray)
+        val raw = RawFrame(id = "f$id", timeUs = timeUs, gray = gray, image = jpeg)
         synchronized(bufferLock) {
             frameBuffer.addLast(raw)
             while (frameBuffer.size > BUFFER_CAPACITY) frameBuffer.removeFirst()

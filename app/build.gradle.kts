@@ -33,6 +33,19 @@ android {
             localProperties.getProperty("mwdat_application_id", "0")
         manifestPlaceholders["mwdat_client_token"] =
             localProperties.getProperty("mwdat_client_token", "0")
+
+        // Gemini Flash (real VLM extractor). Key is user-supplied via local.properties (gitignored);
+        // never hardcoded or committed. Model is overridable.
+        buildConfigField(
+            "String",
+            "GEMINI_API_KEY",
+            "\"${localProperties.getProperty("gemini_api_key", "")}\"",
+        )
+        buildConfigField(
+            "String",
+            "GEMINI_MODEL",
+            "\"${localProperties.getProperty("gemini_model", "gemini-3.8-flash")}\"",
+        )
     }
 
     buildTypes {

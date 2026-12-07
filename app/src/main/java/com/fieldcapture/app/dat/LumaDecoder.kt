@@ -7,14 +7,21 @@ package com.fieldcapture.app.dat
 // [onFrame]. This is the bridge from the DAT camera stream to the pure-JVM :domain core loop.
 
 import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
 import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
 import com.fieldcapture.domain.quality.GrayFrame
+import java.io.ByteArrayOutputStream
 
-class LumaDecoder(private val onFrame: (GrayFrame, Long) -> Unit) {
+/**
+ * [onFrame] receives the grayscale frame (for the quality gate) and a JPEG of the same frame
+ * (the real image bytes sent to the cloud VLM), with its presentation timestamp.
+ */
+class LumaDecoder(private val onFrame: (GrayFrame, ByteArray, Long) -> Unit) {
 
     companion object {
         private const val TAG = "LumaDecoder"
@@ -54,12 +61,61 @@ class LumaDecoder(private val onFrame: (GrayFrame, Long) -> Unit) {
         var image: Image? = null
         try {
             image = reader.acquireLatestImage() ?: return
-            onFrame(toGrayFrame(image), lastPtsUs)
+            onFrame(toGrayFrame(image), toJpeg(image), lastPtsUs)
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to read luma image: ${e.message}", e)
         } finally {
             image?.close()
         }
+    }
+
+    /** YUV_420_888 -> NV21 -> JPEG, the real image bytes handed to the VLM. */
+    private fun toJpeg(image: Image, quality: Int = 80): ByteArray {
+        val w = image.width
+        val h = image.height
+        val nv21 = yuv420ToNv21(image, w, h)
+        val out = ByteArrayOutputStream()
+        YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(Rect(0, 0, w, h), quality, out)
+        return out.toByteArray()
+    }
+
+    private fun yuv420ToNv21(image: Image, w: Int, h: Int): ByteArray {
+        val nv21 = ByteArray(w * h * 3 / 2)
+        // Y plane.
+        val yPlane = image.planes[0]
+        val yBuf = yPlane.buffer
+        val yRow = yPlane.rowStride
+        if (yRow == w) {
+            yBuf.get(nv21, 0, w * h)
+        } else {
+            for (row in 0 until h) {
+                yBuf.position(row * yRow)
+                yBuf.get(nv21, row * w, w)
+            }
+        }
+        // Interleave V,U (NV21 ordering) from the chroma planes, honoring row/pixel strides.
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+        val uRow = uPlane.rowStride
+        val vRow = vPlane.rowStride
+        val uPix = uPlane.pixelStride
+        val vPix = vPlane.pixelStride
+        val cw = w / 2
+        val ch = h / 2
+        var o = w * h
+        for (row in 0 until ch) {
+            var uIdx = row * uRow
+            var vIdx = row * vRow
+            for (col in 0 until cw) {
+                nv21[o++] = vBuf.get(vIdx)
+                nv21[o++] = uBuf.get(uIdx)
+                uIdx += uPix
+                vIdx += vPix
+            }
+        }
+        return nv21
     }
 
     private fun toGrayFrame(image: Image): GrayFrame {
