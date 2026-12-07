@@ -9,7 +9,7 @@
             "objects": [
                 {
                     "name": {
-                        "value": "water staining on drywall",
+                        "value": "KITCHEN - NORTH WALL",
                         "confidence": 0.99
                     },
                     "category": {
@@ -26,12 +26,12 @@
                             "confidence": 0.99
                         },
                         "damage_type": {
-                            "value": "water staining",
+                            "value": "water staining on drywall",
                             "confidence": 0.98
                         },
                         "rough_size_sqft": {
                             "value": "6",
-                            "confidence": 0.97
+                            "confidence": 0.95
                         },
                         "text": {
                             "value": "KITCHEN - NORTH WALL water staining on drywall approx 3 ft x 2 ft (6 sq ft) drywall soft to touch",
@@ -64,7 +64,7 @@
             "objects": [
                 {
                     "name": {
-                        "value": "bathroom ceiling mold damage",
+                        "value": "bathroom ceiling damage",
                         "confidence": 0.99
                     },
                     "category": {
@@ -82,7 +82,7 @@
                         },
                         "damage_type": {
                             "value": "mold growth, black spotting, moisture from roof leak",
-                            "confidence": 0.99
+                            "confidence": 0.95
                         },
                         "rough_size_sqft": {
                             "value": "9",

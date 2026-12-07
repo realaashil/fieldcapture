@@ -18,7 +18,7 @@
                     },
                     "fields": {
                         "make": {
-                            "value": "Carrier",
+                            "value": "CARRIER",
                             "confidence": 0.99
                         },
                         "model": {
@@ -35,7 +35,7 @@
                         },
                         "text": {
                             "value": "CARRIER GAS FURNACE MODEL 58STA070 SERIAL 2109A045612 MFG DATE 2021-09 INPUT 70000 BTU/H 115V 60Hz WARNING: Risk of fire. Keep clearances.",
-                            "confidence": 0.99
+                            "confidence": 0.98
                         }
                     }
                 }
@@ -64,7 +64,7 @@
             "objects": [
                 {
                     "name": {
-                        "value": "water damaged drywall",
+                        "value": "kitchen north wall water staining",
                         "confidence": 0.95
                     },
                     "category": {
@@ -77,20 +77,20 @@
                             "confidence": 0.95
                         },
                         "surface": {
-                            "value": "north wall",
+                            "value": "drywall",
                             "confidence": 0.95
                         },
                         "damage_type": {
-                            "value": "water staining on drywall",
+                            "value": "water staining",
                             "confidence": 0.95
                         },
                         "rough_size_sqft": {
                             "value": "6",
-                            "confidence": 0.9
+                            "confidence": 0.95
                         },
                         "text": {
                             "value": "KITCHEN - NORTH WALL water staining on drywall approx 3 ft x 2 ft (6 sq ft) drywall soft to touch",
-                            "confidence": 0.95
+                            "confidence": 0.99
                         }
                     }
                 }
@@ -117,7 +117,7 @@
             "description": "Remove and replace drywall",
             "quantity": 6.0,
             "unit": "sqft",
-            "rationale": "material: north wall"
+            "rationale": "material: drywall"
         },
         {
             "code": "ANTIMICROBIAL_TREATMENT",

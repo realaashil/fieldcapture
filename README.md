@@ -60,12 +60,12 @@ Three findings from the DAT docs shape everything — see the one-page
 phone services (camera, mic). *All* the scoring-critical logic lives in a pure-Kotlin **`:domain`**
 module and a JVM **`:eval`** harness that run **without** the emulator — so the quality gate,
 best-frame selection, command parsing, extraction contract, offline queue, and job-record mapping are
-unit-tested on the JDK (**70 tests**) and evaluated against a fixed frame set. Same `CapturePipeline`
+unit-tested on the JDK (**75 tests**) and evaluated against a fixed frame set. Same `CapturePipeline`
 runs in the app and in the eval/sample generators.
 
 | Module | What's in it | Tests |
 |---|---|---|
-| `:domain` | `CapturePipeline`, `QualityGate`, `BestFrameSelector`, `CommandParser`, `Extractor` interface, `LineItemMapper` + catalogue, `JobRecord`, `FileCaptureQueue` + `QueueProcessor` | 53 |
+| `:domain` | `CapturePipeline`, `QualityGate`, `BestFrameSelector`, `CommandParser`, `Extractor` interface, `LineItemMapper` + catalogue, `JobRecord`, `FileCaptureQueue` + `QueueProcessor`, `SizeEstimator` | 58 |
 | `:eval` | field-accuracy scoring, gate-threshold calibration, cost model, JVM Gemini extractor, sample-record generator | 17 |
 | `:app` | `DatController` (DAT lifecycle + recovery), `GeminiExtractor`, `VoiceInput` (STT), `CaptureViewModel`, Compose UI | — |
 
@@ -77,7 +77,7 @@ and **ImageMagick** (only to regenerate the eval fixtures).
 
 ```bash
 # 1. Pure-Kotlin domain logic + eval harness — no Android, no network:
-./gradlew :domain:test :eval:test        # 70 tests
+./gradlew :domain:test :eval:test        # 75 tests
 
 # 2. Offline eval (gate calibration + projected cost) — no network:
 ./gradlew :eval:run
@@ -107,7 +107,7 @@ The key is read via `BuildConfig` (app) and the Gradle `environment` (eval); it 
 
 | Area | State |
 |------|-------|
-| Repo + Gradle + `:domain` / `:eval` / `:app` modules | ✅ building & tested (70 tests) |
+| Repo + Gradle + `:domain` / `:eval` / `:app` modules | ✅ building & tested (75 tests) |
 | DAT session lifecycle + **disconnect → recovery** (new session, re-add camera) | ✅ `DatController`, live on the emulator |
 | Camera stream (mock H.265 video) → quality gate → coverage-aware best-frame selection | ✅ done |
 | Three voice commands: phone-mic STT + parser | ✅ `VoiceInput` + `CommandParser` (see caveat) |
@@ -116,7 +116,7 @@ The key is read via `BuildConfig` (app) and the Gradle `environment` (eval); it 
 | Offline capture queue: file-backed, drains on reconnect, survives process death | ✅ done |
 | Eval harness + report: per-field accuracy, gate calibration, 5 worst failures, cost & latency | ✅ [eval-report.md](docs/eval-report.md) |
 | Stretch: cost & latency ($/job + capture→record) | ✅ measured (eval §5) |
-| Stretch: size-without-depth | ⬜ not built (approach noted below) |
+| Stretch: size-without-depth | ✅ `SizeEstimator` (pinhole), tested, with reported error bounds |
 
 **Extraction is deliberately generic:** the VLM finds any number of objects, names each itself, and
 fills an open set of scored fields — the app code has no nameplate/damage/note types; the spoken
@@ -152,8 +152,12 @@ Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regene
 - **Eval fixtures are synthetic** (seeded ImageMagick renders with known ground truth), so accuracy is
   measured against labels we control, not a field photo set. They're deterministic and regenerable;
   the extraction calls are real.
-- **Size-without-depth is not built.** The intended approach: reference-object or known-FOV + assumed
-  working distance, reporting the estimate, the method, and error vs. a tape measure.
+- **Size-without-depth is a cross-check, not a tape measure.** `SizeEstimator` (pinhole model:
+  known-FOV + assumed working distance) estimates a damage region's area in ft² from one frame's
+  subject coverage. Its dominant error is the *assumed* distance, and area scales with distance
+  **squared** — a 20% distance error is a ~44% area error — so the estimator reports that factor
+  (`distanceErrorFactor`) rather than hiding it. It's a sanity check on the VLM's `rough_size`; a
+  trustworthy number needs a depth/IMU hint or a reference object of known size in frame.
 
 ## What I'd do with two more weeks
 
@@ -164,7 +168,8 @@ Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regene
    and a confirmation read-back, and measure STT word-error on the three command grammars.
 3. **Best-frame → cost.** Act on the eval's finding: send the single best frame by default, fall back
    to top-K only when confidence is low — roughly halving $/job with little accuracy loss.
-4. **Size-without-depth stretch**, with the error honestly reported against a tape measure.
+4. **Ground the size estimate.** Feed `SizeEstimator` a real distance (IMU/depth hint or an in-frame
+   reference object) instead of a constant, and validate its error against tape-measured areas.
 5. **Schema hardening.** Publish `job-record.schema.json`, validate every emitted record in CI, and
    version the line-item catalogue.
 
