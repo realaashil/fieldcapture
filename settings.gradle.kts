@@ -26,7 +26,6 @@ rootProject.name = "FieldCapture"
 include(":domain")
 include(":eval")
 
-// The Android app module is wired in once the Android SDK is available
-// (requires Android Studio / sdkmanager). Until then it stays out of the
-// build so the domain logic can be developed and tested on the JDK alone.
-// include(":app")
+// The Android app: a thin DAT host that runs the :domain core loop live,
+// fed by the mock camera (prerecorded video) on the emulator.
+include(":app")

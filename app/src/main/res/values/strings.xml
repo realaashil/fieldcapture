@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FieldCapture</string>
+    <string name="mock_device_name">FieldCapture mock glasses</string>
+</resources>
