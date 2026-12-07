@@ -14,6 +14,13 @@
 **Can't / caveats (the parts that bite a field app):**
 - **No depth sensor** — area/size must be inferred from a single camera (our size-without-depth
   stretch quantifies the error).
+- **Stream stills are capped at 720×1280 (~0.9 MP)** even though the sensor is ~12 MP (confirmed by
+  the `VideoQuality` reference + DAT discussions #63/#119). Small serial numbers on a nameplate are
+  near that resolution's limit — a real driver of our quality-gate thresholds and of whether we need
+  the experimental full-res photo path.
+- **The camera link is a glasses↔phone Wi‑Fi peer-to-peer transport** (the glasses raise their own
+  AP; community-reported, DAT iOS discussion #297) — implies real bandwidth/latency limits and a
+  battery/thermal cost that an emulator can't reproduce.
 - **Audio/Speech is dev/beta-only**, "not for production publishing" — so a shippable hands-free
   trigger can't rely on the glasses mic today.
 - **Disconnects are terminal** (`STOPPED`, no auto-reconnect) — robust field use *must* rebuild the
@@ -22,11 +29,27 @@
 
 ## What the docs leave out (discovered, not documented)
 
-- _TBD as the mock spike runs._ Candidate findings so far: the Mock Device Kit's documented UI covers
-  **camera only** (no mic/audio/speech simulation), while the MockDevice **MCP** tool list mentions
-  "simulate speech" — a discrepancy worth pinning down. On Android the mock needs **manually
-  transcoded H.265** video (iOS auto-converts). `VideoQuality` presets don't state which dimension is
-  width vs height.
+Confirmed from docs, plus findings gathered from the DAT GitHub issues/discussions (to be verified
+first-hand during the spike; marked *community* where not yet confirmed):
+
+- The Mock Device Kit's documented UI covers **camera only** — no mic/audio/speech simulation — yet
+  the MockDevice **MCP** tool list mentions "simulate speech." A discrepancy worth pinning down: if
+  the MCP path really injects speech, the whole demo could be made reproducible/hands-free.
+- On Android the mock needs **manually transcoded H.265** video (iOS auto-converts). `VideoQuality`
+  presets don't state which dimension is width vs height.
+- **Temple-tap (captouch) is not exposed to apps** (*community*, #142) — the natural hands-free
+  start/stop gesture isn't available; we trigger via voice instead.
+- The **Android `CameraAccess` sample reportedly fails to start the camera at random** (*community*,
+  #142) — a reliability risk for the live demo; the session-recovery path doubles as mitigation.
+- Experimental **full-res standalone photo** exists but can't run during streaming, allows one
+  capture at a time, and **can fail at startup → documented "wait for STARTED under a timeout, else
+  removeCamera/addCamera and retry once"** (#63/#119). Useful pattern even for the stream path.
+- Real-device **capture latency ≈ 700–1200 ms** per still (*community*, seeit.ai DAT writeup) — a
+  reference point our emulator latency numbers must be read against.
+
+**Closest prior art (no OSS equivalent of FieldCapture exists):** the seeit.ai "Ambient Intelligence
+on DAT" writeup (same SDK, different purpose); generic smart-glasses OCR/assistive projects
+(OpenGlass, Raspberry-Pi blind-assist glasses, Envision) — none target field estimation.
 
 ## First hardware change I'd make
 
