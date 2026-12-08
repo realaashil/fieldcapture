@@ -26,14 +26,18 @@ class DeepgramTranscriptTest {
 
     @Test
     fun `the real response drives exactly the three spoken commands`() {
-        val commands = TimedCommandExtractor().fromUtterances(DeepgramTranscript.utterances(fixture()))
+        // Explicit command grammar only (no narration kept) — the deterministic fast path.
+        val plan = WalkthroughPlanner().plan(
+            DeepgramTranscript.utterances(fixture()),
+            keptNarration = emptySet(),
+        )
         assertEquals(
             listOf(
-                TimedCommand(VoiceCommand.CaptureNameplate, 3_760L),
-                TimedCommand(VoiceCommand.CaptureDamage(room = "kitchen", surface = "north wall"), 8_240L),
-                TimedCommand(VoiceCommand.Note("subfloor is soft by the cabinet."), 11_280L),
+                TimedCapture(3_760L, "capture nameplate"),
+                TimedCapture(8_240L, "capture damage, kitchen, north wall"),
+                TimedCapture(11_280L, "note: subfloor is soft by the cabinet."),
             ),
-            commands,
+            plan,
         )
     }
 
