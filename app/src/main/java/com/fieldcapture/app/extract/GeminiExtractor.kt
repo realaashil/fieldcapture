@@ -78,15 +78,23 @@ class GeminiExtractor(
         append("You are a restoration-estimating field assistant. ")
         append("The attached ${request.images.size} image(s) are frames of the SAME subject, ")
         append("captured hands-free on smart glasses during a property walk-through. ")
-        append("Identify every distinct object, equipment nameplate, surface, or area of damage that is visible. ")
-        append("For each one: name it in plain words, give a short category, and extract any field that is ")
+        val spoken = request.transcript?.takeIf { it.isNotBlank() }
+        if (spoken != null) {
+            append("At this moment the technician is pointing out: \"").append(spoken).append("\". ")
+            append("That is the subject of this capture. Return it as the FIRST object, and name it to ")
+            append("match what they said — look carefully for it: it may be small, off-centre, partially ")
+            append("visible, or not the largest thing in the frame (e.g. a hanger in front of a window is ")
+            append("the hanger, not the window). ")
+            append("Only add another object if it is clearly part of the same finding; do NOT catalogue ")
+            append("unrelated background items that the technician did not mention. ")
+        } else {
+            append("Identify every distinct object, equipment nameplate, surface, or area of damage that is visible. ")
+        }
+        append("For each object: name it in plain words, give a short category, and extract any field that is ")
         append("readable or clearly inferable, each with a calibrated confidence in [0,1]. ")
         append("Prefer these field keys when they apply: make, model, serial, manufacture_date, room, surface, ")
         append("damage_type, rough_size_sqft, text; you may add other snake_case keys. ")
         append("Read text off nameplates exactly as printed. ")
-        request.transcript?.takeIf { it.isNotBlank() }?.let {
-            append("The technician said: \"").append(it).append("\" — treat it only as a hint for what matters. ")
-        }
         append("Reconcile fields across the frames. If nothing is identifiable, return an empty objects array. ")
         append("Respond with ONLY the JSON described by the schema.")
     }
