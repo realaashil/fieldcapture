@@ -39,11 +39,13 @@ first-hand during the spike; marked *community* where not yet confirmed):
   as timed commands in sync with the stream. The latter makes one recorded walk-through drive the
   whole loop hands-free and reproducibly. Real STT is messier than the grammar assumes (it hears
   "capture **damaged**"; it splits "note:" off from its body), which is handled in the parser and the
-  timed-command extractor rather than wished away. But the panel also exposes device
+  walk-through planner rather than wished away. Beyond the explicit grammar, ordinary narration is
+  classified by Gemini so a tech can just talk. But the panel also exposes device
   **state** (Power / Donned / Unfolded), **captouch** (Tap / Tap-and-hold), a **camera-source**
   picker (Front camera / Back camera / **Video file** — our deterministic H.265 path), and a
-  **"Simulate DAT app update-required error"** button. The MCP "simulate speech" claim stays
-  unconfirmed — there is no speech anywhere in the mock UI.
+  **"Simulate DAT app update-required error"** button. The mock *UI* has no speech control, but DAT's
+  dev/beta **Speech** API can inject recognized phrases in-process — usable for tests, yet
+  unpublishable, so Deepgram over the clip's audio track stays the reproducible, shippable path.
 - On Android the mock needs **manually transcoded H.265** video (iOS auto-converts). `VideoQuality`
   presets don't state which dimension is width vs height.
 - **Captouch IS exposed in DAT 1.1.0** (corrects *community* #142): the mock injects **Tap** and
@@ -73,6 +75,24 @@ first-hand during the spike; marked *community* where not yet confirmed):
   Studio's JBR is **JDK 25** (too new for AGP 8.11); a full **JDK 21** is the clean fix — a concrete
   gotcha for the <10-min setup. Placeholder `mwdat_application_id=0` / `client_token=0` build and run
   fine for a mock-only debug build (no app attestation).
+
+**More spike findings (first-hand, on the emulator — 2026-12-08):**
+
+- **The Android mock streams H.265 only — H.264 produces zero frames.** The docs say "transcode to
+  H.265" but not what happens otherwise: feeding the mock an H.264 clip yields a `DeviceSession` that
+  streams **no video frames** at all (silent failure, no error). So a user-picked phone video (almost
+  always H.264/AAC) can't be handed to the mock directly.
+- **On-device H.265 transcode works, in buffer mode.** To let a tech pick *any* video and still keep
+  the real DAT path, the app transcodes on device with `MediaCodec`. The emulator's
+  `c2.android.hevc.encoder` exists but **rejects Surface input** (`findEncoderForFormat` with
+  `COLOR_FormatSurface` → null), so the pipeline is decoder → **YUV420 Image copy** → encoder →
+  `MediaMuxer`, decimated to 24fps (the rate the mock streams). Decode and encode are both software
+  on the emulator, so a ~27s clip takes ~40s; real hardware has a HW HEVC encoder and is near-instant.
+- **The quality gate should flag, not drop.** On real handheld footage the frames at the exact spoken
+  moment are often motion-blurred and fail the gate — dropping them leaves the tech with *no* evidence
+  for something they explicitly called out. The gate now always surfaces the best frame in the window
+  and marks it "best available — low quality frame" when nothing clears the bar; the pass/fail signal
+  is kept for the eval's gate-separation measurement, but it no longer discards the only evidence.
 
 **Closest prior art (no OSS equivalent of FieldCapture exists):** the seeit.ai "Ambient Intelligence
 on DAT" writeup (same SDK, different purpose); generic smart-glasses OCR/assistive projects
