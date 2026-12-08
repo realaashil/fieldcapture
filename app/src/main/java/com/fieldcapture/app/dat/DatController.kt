@@ -39,14 +39,22 @@ import com.meta.wearable.dat.mockdevice.MockDeviceKit
 import com.meta.wearable.dat.mockdevice.api.GlassesModel
 import com.meta.wearable.dat.mockdevice.api.MockDeviceKitConfig
 import com.meta.wearable.dat.mockdevice.api.MockGlasses
+import com.meta.wearable.dat.mockdevice.api.speech.MockSpeechSource
+import com.meta.wearable.dat.speech.Speech
+import com.meta.wearable.dat.speech.SpeechConfiguration
+import com.meta.wearable.dat.speech.addSpeech
+import com.meta.wearable.dat.speech.types.SpeechState
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -85,11 +93,20 @@ class DatController(
     private var session: DeviceSession? = null
     private var camera: Camera? = null
     private var stream: Stream? = null
+    private var speech: Speech? = null
 
     private var sessionStateJob: Job? = null
     private var sessionErrorJob: Job? = null
     private var streamStateJob: Job? = null
     private var videoJob: Job? = null
+    private var speechStateJob: Job? = null
+    private var transcriptionJob: Job? = null
+
+    // Final transcriptions the app receives through the real DAT Speech session. On the mock these
+    // are injected (via services.speech) from the clip's Deepgram transcription; on real glasses the
+    // same flow would carry the on-device mic ASR. The view model drives a capture off each.
+    private val _transcriptions = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val transcriptions: SharedFlow<String> = _transcriptions.asSharedFlow()
 
     // Terminal-session handling: distinguishes a user stop from an external disconnect.
     @Volatile private var userStopping = false
@@ -110,7 +127,16 @@ class DatController(
     private val frameBuffer = ArrayDeque<RawFrame>()
     private var frameCounter = 0L
 
-    private val videoUri: Uri by lazy { copyAssetToFiles() }
+    // The clip feeding the mock camera. Null → the bundled sample; set by setWalkthroughVideo
+    // when the user picks their own video.
+    @Volatile private var pickedVideo: File? = null
+    private val videoUri: Uri get() = Uri.fromFile(currentVideoFile())
+    private fun currentVideoFile(): File = pickedVideo ?: copyAssetToFiles()
+
+    /** Swap in a user-picked walk-through clip (already written to app storage). */
+    fun setWalkthroughVideo(file: File) {
+        pickedVideo = file
+    }
 
     // ---- public API (called by CaptureViewModel on the main thread) ----
 
@@ -172,7 +198,7 @@ class DatController(
     fun snapshotFrames(): List<RawFrame> = synchronized(bufferLock) { frameBuffer.toList() }
 
     /** The on-disk walk-through clip currently feeding the mock camera (its audio track is the STT source). */
-    fun walkthroughFile(): File = File(app.filesDir, ASSET).also { if (!it.exists()) copyAssetToFiles() }
+    fun walkthroughFile(): File = currentVideoFile()
 
     /** Presentation time (µs) of the most recent buffered frame, for aligning audio commands to video. */
     fun latestFrameTimeUs(): Long = synchronized(bufferLock) { frameBuffer.lastOrNull()?.timeUs ?: -1L }
@@ -283,6 +309,7 @@ class DatController(
             DeviceSessionState.STARTED -> {
                 _status.update { it.copy(session = SessionPhase.STARTED, statusLine = "Session started — opening camera…") }
                 beginStream(session)
+                beginSpeech(session)
             }
             DeviceSessionState.STOPPED -> {
                 if (userStopping) {
@@ -331,6 +358,48 @@ class DatController(
                 }
             }
         }
+    }
+
+    // ---- speech (the app's DAT voice surface) ----
+
+    /**
+     * Open a real DAT [Speech] session on the mock and keep it listening, so transcriptions can
+     * reach the app exactly as they would from the glasses mic. The mock's audio comes from
+     * injection (services.speech), which the clip's Deepgram transcription drives; on real glasses
+     * the identical flow carries on-device ASR. Speech is a beta capability (opt-in).
+     */
+    private fun beginSpeech(session: DeviceSession) {
+        if (speech != null) return
+        session.addSpeech(SpeechConfiguration()).onSuccess { added ->
+            speech = added
+            // Deliver only what we inject (the clip's real transcription); not the host mic.
+            runCatching { mockDevice?.services?.speech?.setTranscriptionSource(MockSpeechSource.INJECTED) }
+
+            transcriptionJob?.cancel()
+            transcriptionJob = scope.launch {
+                added.transcriptions.collect { result ->
+                    if (result != null && result.isFinal && result.text.isNotBlank()) {
+                        _transcriptions.emit(result.text.trim())
+                    }
+                }
+            }
+            speechStateJob?.cancel()
+            speechStateJob = scope.launch {
+                added.state.collect { s -> if (s == SpeechState.STOPPED) Log.d(TAG, "Speech session stopped") }
+            }
+            added.start().onFailure { error, _ -> Log.w(TAG, "speech.start: ${error.description}") }
+        }.onFailure { error, _ ->
+            Log.w(TAG, "addSpeech: ${error.getLocalizedDescription(app)}")
+        }
+    }
+
+    /**
+     * Deliver one transcription into the live DAT Speech session, as the glasses mic+ASR would.
+     * No-op if the Speech session isn't listening yet.
+     */
+    fun injectTranscription(text: String) {
+        runCatching { mockDevice?.services?.speech?.simulateTranscription(text, true, 1.0f) }
+            .onFailure { Log.w(TAG, "simulateTranscription failed: ${it.message}") }
     }
 
     private val frameDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -421,6 +490,10 @@ class DatController(
     private fun clearStream() {
         videoJob?.cancel(); videoJob = null
         streamStateJob?.cancel(); streamStateJob = null
+        transcriptionJob?.cancel(); transcriptionJob = null
+        speechStateJob?.cancel(); speechStateJob = null
+        runCatching { speech?.stop() }
+        speech = null
         synchronized(decoderLock) {
             previewDecoder?.stop()
             previewDecoder = null
@@ -450,13 +523,13 @@ class DatController(
         session = null
     }
 
-    private fun copyAssetToFiles(): Uri {
+    private fun copyAssetToFiles(): File {
         val out = File(app.filesDir, ASSET)
         if (!out.exists() || out.length() == 0L) {
             app.assets.open(ASSET).use { input ->
                 out.outputStream().use { output -> input.copyTo(output) }
             }
         }
-        return Uri.fromFile(out)
+        return out
     }
 }

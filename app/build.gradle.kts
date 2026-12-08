@@ -84,6 +84,7 @@ dependencies {
     implementation(libs.mwdat.core)
     implementation(libs.mwdat.camera)
     implementation(libs.mwdat.mockdevice)
+    implementation(libs.mwdat.speech)
 
     // For the GeminiExtractor REST call (wired later).
     implementation(libs.okhttp)

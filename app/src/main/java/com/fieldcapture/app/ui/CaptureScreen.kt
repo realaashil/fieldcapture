@@ -1,10 +1,11 @@
 package com.fieldcapture.app.ui
 
+import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,61 +15,54 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface as M3Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.fieldcapture.app.capture.CaptureCardUi
 import com.fieldcapture.app.capture.CaptureUiState
 import com.fieldcapture.app.capture.CapturedObjectUi
-import com.fieldcapture.app.capture.DeviceUiState
 import com.fieldcapture.app.capture.LineItemUi
 import com.fieldcapture.app.capture.SessionPhase
 
 /** Action callbacks the screen fires; MainActivity wires these to the ViewModel. */
 data class CaptureActions(
     val onRunDemo: () -> Unit = {},
+    val onPickVideo: () -> Unit = {},
+    val onUseCamera: () -> Unit = {},
     val onEndSession: () -> Unit = {},
     val onSimulateDisconnect: () -> Unit = {},
     val onCapture: (String) -> Unit = {},
@@ -80,174 +74,152 @@ data class CaptureActions(
     val onCaptureFromAudio: () -> Unit = {},
 )
 
-private val QUICK_COMMANDS = listOf(
-    "capture nameplate",
-    "capture damage kitchen north wall",
-    "note: subfloor soft by the cabinet",
-)
+private val Ink = Color(0xFF14181F)
+private val Muted = Color(0xFF6B7280)
+private val Line = Color(0xFFE7E9EE)
+private val Accent = Color(0xFF3B5BFE)
+private val Canvas = Color(0xFFF6F7F9)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CaptureScreen(state: CaptureUiState, actions: CaptureActions) {
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state.error) {
-        val message = state.error
-        if (message != null) {
-            snackbarHostState.showSnackbar(message)
+        state.error?.let {
+            snackbarHostState.showSnackbar(it)
             actions.onClearError()
         }
     }
+
+    val working = state.preparingVideo || state.busy || state.transcribing || state.audioReplaying ||
+        state.session == SessionPhase.STARTING || state.session == SessionPhase.STARTED
+
     Scaffold(
+        containerColor = Canvas,
         topBar = {
             TopAppBar(
-                title = { Text("FieldCapture") },
-                actions = {
-                    ExtractorBadge(state.extractorLabel)
+                title = {
+                    Column {
+                        Text("FieldCapture", fontWeight = FontWeight.Bold, color = Ink)
+                        Text(
+                            "Hands-free walk-through → structured findings",
+                            fontSize = 12.sp,
+                            color = Muted,
+                        )
+                    }
                 },
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            StatusSection(state)
-            PreviewSection(state, actions)
-            ControlsSection(state, actions)
-            ConnectivityRow(state, actions)
-            CaptureInputSection(state, actions)
-            SectionLabel("Captures")
-            if (state.captures.isEmpty()) {
-                EmptyResults()
-            } else {
-                // newest first
-                state.captures.asReversed().forEach { card -> ResultCard(card) }
+            item { StartPanel(state, actions, working) }
+
+            if (state.captures.isNotEmpty()) {
+                item { FindingsHeader(state.captures.size) }
+                items(state.captures.asReversed()) { card -> FindingCard(card) }
+            } else if (!working) {
+                item { EmptyState() }
             }
-            if (state.jobJson.isNotBlank()) {
-                JsonSection(state.jobJson)
-            }
+
+            item { Box(Modifier.height(8.dp)) }
         }
     }
 }
 
-/* ---------------- Status ---------------- */
-
-@Composable
-private fun StatusSection(state: CaptureUiState) {
-    Card {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SessionChip(state.session)
-                if (state.session == SessionPhase.STREAMING) {
-                    Text(
-                        "  ● streaming",
-                        color = Color(0xFF2E7D32),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-            DeviceChips(state.device)
-            Text(
-                state.statusLine,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SessionChip(phase: SessionPhase) {
-    val (bg, fg) = when (phase) {
-        SessionPhase.STREAMING, SessionPhase.STARTED -> Color(0xFFD7F3DC) to Color(0xFF1B5E20)
-        SessionPhase.STARTING -> Color(0xFFFFF2CC) to Color(0xFF7A5900)
-        SessionPhase.DISCONNECTED -> Color(0xFFFAD9D6) to Color(0xFF8B1A10)
-        SessionPhase.STOPPED, SessionPhase.IDLE -> Color(0xFFE3E5EA) to Color(0xFF3A3D43)
-    }
-    M3Surface(color = bg, shape = RoundedCornerShape(50)) {
-        Text(
-            phase.name,
-            color = fg,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-        )
-    }
-}
+/* ---------------- Start / progress panel ---------------- */
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DeviceChips(device: DeviceUiState) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        StateDot("Mock", device.mockEnabled)
-        StateDot("Paired", device.paired)
-        StateDot("Power", device.poweredOn)
-        StateDot("Donned", device.donned)
-        StateDot("Unfolded", device.unfolded)
-    }
-}
-
-@Composable
-private fun StateDot(label: String, on: Boolean) {
-    val color = if (on) Color(0xFF2E7D32) else Color(0xFFB0B4BB)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(9.dp)
-                .background(color, RoundedCornerShape(50)),
-        )
-        Text(
-            "  $label",
-            fontSize = 12.sp,
-            color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun ExtractorBadge(label: String) {
-    M3Surface(
-        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(50),
-        modifier = Modifier.padding(end = 8.dp),
+private fun StartPanel(state: CaptureUiState, actions: CaptureActions, working: Boolean) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(0.dp),
+        shape = RoundedCornerShape(18.dp),
     ) {
-        Text(
-            "extractor: $label",
-            color = MaterialTheme.colorScheme.tertiary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (working) {
+                WorkingRow(progressMessage(state))
+                if (state.preparingVideo) {
+                    Text(
+                        "Converting to the glasses camera format. On the emulator (no hardware encoder) a first clip can take ~30s; real devices are near-instant.",
+                        fontSize = 12.sp,
+                        color = Muted,
+                    )
+                } else {
+                    CompactPreview(actions)
+                }
+            } else {
+                Text(
+                    "New walk-through",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = Ink,
+                )
+                Text(
+                    "Pick a recorded walk-through, or try the bundled sample. FieldCapture streams it through the glasses, hears what matters, and turns it into findings with photos.",
+                    fontSize = 13.sp,
+                    color = Muted,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = actions.onPickVideo,
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(Icons.Filled.VideoLibrary, null, modifier = Modifier.size(18.dp))
+                        Text("  Pick a video", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(onClick = actions.onUseCamera, shape = RoundedCornerShape(12.dp)) {
+                        Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
+                        Text("  Try sample")
+                    }
+                }
+            }
+        }
     }
 }
 
-/* ---------------- Live preview ---------------- */
+private fun progressMessage(state: CaptureUiState): String = when {
+    state.preparingVideo -> "Preparing your video…"
+    state.transcribing -> "Listening to the walk-through…"
+    state.audioReplaying -> "Finding things worth capturing…"
+    state.busy -> "Analyzing what the camera saw…"
+    state.session == SessionPhase.STARTING -> "Starting the camera…"
+    else -> "Streaming the walk-through…"
+}
 
 @Composable
-private fun PreviewSection(state: CaptureUiState, actions: CaptureActions) {
+private fun WorkingRow(message: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp), color = Accent)
+        Text("   $message", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
+    }
+}
+
+/** Small live preview, kept only while a walk-through is running — reassurance, not the product. */
+@Composable
+private fun CompactPreview(actions: CaptureActions) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(3f / 4f)
-            .background(Color(0xFF0E1216), RoundedCornerShape(16.dp)),
-        contentAlignment = Alignment.Center,
+            .aspectRatio(16f / 9f)
+            .background(Color(0xFF0E1216), RoundedCornerShape(12.dp)),
     ) {
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) =
                             actions.onSetSurface(Surface(st))
-                        }
 
                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
-
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                             actions.onSetSurface(null)
                             return true
@@ -259,269 +231,119 @@ private fun PreviewSection(state: CaptureUiState, actions: CaptureActions) {
             },
             modifier = Modifier.fillMaxSize(),
         )
-        val live = state.session == SessionPhase.STREAMING
-        if (!live) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    Icons.Filled.PhotoCamera,
-                    contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.5f),
-                    modifier = Modifier.size(40.dp),
-                )
-                Text(
-                    when (state.session) {
-                        SessionPhase.STARTING -> "Starting feed…"
-                        SessionPhase.DISCONNECTED -> "Reconnecting…"
-                        else -> "No feed — tap Run demo"
-                    },
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 14.sp,
-                )
-            }
-        }
-        state.retakeHint?.let { hint ->
-            M3Surface(
-                color = Color(0xFFFFC107),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
+    }
+}
+
+/* ---------------- Findings ---------------- */
+
+@Composable
+private fun FindingsHeader(count: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
+        Text("Findings", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Ink)
+        Text("   $count", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Muted)
+    }
+}
+
+@Composable
+private fun EmptyState() {
+    Column(
+        Modifier.fillMaxWidth().padding(top = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(Icons.Filled.VideoLibrary, null, tint = Line, modifier = Modifier.size(48.dp))
+        Text("No findings yet", fontWeight = FontWeight.SemiBold, color = Ink)
+        Text("Pick a walk-through to get started.", fontSize = 13.sp, color = Muted)
+    }
+}
+
+@Composable
+private fun FindingCard(card: CaptureCardUi) {
+    val bitmap = remember(card.image) {
+        card.image?.let { bytes -> runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(0.dp),
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Column {
+            // Photo hero
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(200.dp)
+                    .background(Color(0xFF0E1216)),
             ) {
-                Text(
-                    "⚠  Retake: $hint",
-                    color = Color(0xFF3E2C00),
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(10.dp),
-                )
-            }
-        }
-    }
-}
-
-/* ---------------- Controls ---------------- */
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ControlsSection(state: CaptureUiState, actions: CaptureActions) {
-    val sessionLive = state.session == SessionPhase.STREAMING ||
-        state.session == SessionPhase.STARTED ||
-        state.session == SessionPhase.STARTING
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = actions.onRunDemo, enabled = !state.busy) {
-            Text("Run demo")
-        }
-        OutlinedButton(onClick = actions.onEndSession, enabled = sessionLive) {
-            Text("End session")
-        }
-        OutlinedButton(onClick = actions.onSimulateDisconnect, enabled = sessionLive) {
-            Text("Simulate disconnect")
-        }
-        if (state.deepgramAvailable) {
-            Button(
-                onClick = actions.onCaptureFromAudio,
-                enabled = state.session == SessionPhase.STREAMING && !state.busy && !state.transcribing,
-            ) {
-                Text(if (state.transcribing) "Transcribing…" else "Walk-through audio → commands")
-            }
-        }
-    }
-}
-
-/* ---------------- Connectivity (offline queue) ---------------- */
-
-@Composable
-private fun ConnectivityRow(state: CaptureUiState, actions: CaptureActions) {
-    Card {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (state.online) "Online" else "Offline — captures are queued",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    color = if (state.online) MaterialTheme.colorScheme.onSurface else Color(0xFF8B1A10),
-                )
-                Text(
-                    if (state.online) "Captures extract immediately" else "They'll upload when you go back online",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (state.queuedCount > 0) {
-                M3Surface(color = Color(0xFFFFE0B2), shape = RoundedCornerShape(50)) {
-                    Text(
-                        "${state.queuedCount} queued",
-                        color = Color(0xFF8A4B00),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                if (bitmap != null) {
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = card.intent,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
                     )
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.PhotoCamera, null, tint = Color.White.copy(alpha = 0.3f), modifier = Modifier.size(36.dp))
+                    }
                 }
-                Text("  ", fontSize = 12.sp)
-            }
-            Switch(
-                checked = state.online,
-                onCheckedChange = { actions.onSetOnline(it) },
-                enabled = !state.busy,
-            )
-        }
-    }
-}
-
-/* ---------------- Capture input ---------------- */
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CaptureInputSection(state: CaptureUiState, actions: CaptureActions) {
-    var text by remember { mutableStateOf("capture nameplate") }
-    val canCapture = state.session == SessionPhase.STREAMING && !state.busy
-    // Reflect the live transcript into the field while listening, so the tech sees what was heard.
-    LaunchedEffect(state.partialTranscript) {
-        state.partialTranscript?.takeIf { it.isNotBlank() }?.let { text = it }
-    }
-    Card {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text("Spoken command") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    modifier = Modifier.weight(1f),
-                )
-                FilledTonalIconButton(
-                    onClick = { if (state.listening) actions.onStopVoice() else actions.onStartVoice() },
-                    enabled = canCapture || state.listening,
-                    modifier = Modifier.padding(start = 8.dp),
-                ) {
-                    Icon(
-                        if (state.listening) Icons.Filled.Stop else Icons.Filled.Mic,
-                        contentDescription = if (state.listening) "Stop listening" else "Speak a command",
-                        tint = if (state.listening) Color(0xFFC62828) else MaterialTheme.colorScheme.primary,
+                if (card.belowQualityBar) {
+                    QualityChip(
+                        Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp),
                     )
                 }
             }
-            if (state.listening) {
-                Text(
-                    "● Listening — say \"capture nameplate\", \"capture damage…\", or \"note: …\"",
-                    fontSize = 12.sp,
-                    color = Color(0xFFC62828),
-                    fontWeight = FontWeight.Medium,
-                )
-            } else if (!state.voiceAvailable) {
-                Text(
-                    "Voice input isn't available on this device (bare emulator) — type or tap a command below.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(
-                    onClick = { actions.onCapture(text) },
-                    enabled = canCapture,
-                ) {
-                    Text("Capture")
+
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(spokenLine(card.intent), fontSize = 13.sp, color = Muted, fontWeight = FontWeight.Medium)
+
+                if (card.objects.isEmpty()) {
+                    Text("No object identified in this frame.", fontSize = 13.sp, color = Muted)
+                } else {
+                    card.objects.forEach { ObjectBlock(it) }
                 }
-                if (state.busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .padding(start = 12.dp)
-                            .size(20.dp),
-                        strokeWidth = 2.dp,
-                    )
-                    Text("  extracting…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (!canCapture && !state.busy) {
-                Text(
-                    "Start the stream (Run demo) to capture.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QUICK_COMMANDS.forEach { cmd ->
-                    AssistChip(
-                        onClick = { if (canCapture) actions.onCapture(cmd) },
-                        enabled = canCapture,
-                        label = { Text(cmd, fontSize = 12.sp) },
-                    )
+
+                if (card.lineItems.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Recommended work", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Ink)
+                        card.lineItems.forEach { LineItemRow(it) }
+                    }
                 }
             }
         }
     }
 }
 
-/* ---------------- Results ---------------- */
-
-@Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-    )
-}
-
-@Composable
-private fun EmptyResults() {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Text(
-            "No captures yet. Run the demo, then say a command.",
-            modifier = Modifier.padding(16.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun ResultCard(card: CaptureCardUi) {
-    Card(elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                card.intent,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                "${card.evidenceCount} evidence frame${if (card.evidenceCount == 1) "" else "s"}",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            card.objects.forEach { ObjectBlock(it) }
-            if (card.lineItems.isNotEmpty()) {
-                HorizontalDivider()
-                Text("Draft line items", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                card.lineItems.forEach { LineItemRow(it) }
-            }
-        }
+/** Turn the raw intent/transcript into a readable caption line. */
+private fun spokenLine(intent: String): String {
+    val t = intent.trim()
+    return when {
+        t.startsWith("note:", ignoreCase = true) -> "🗒  " + t.removePrefix("note:").removePrefix("NOTE:").trim()
+        else -> "🎙  \"" + t.replaceFirstChar { it.uppercase() } + "\""
     }
 }
 
 @Composable
 private fun ObjectBlock(obj: CapturedObjectUi) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(obj.name, fontWeight = FontWeight.SemiBold)
-            Text("   ", fontSize = 12.sp)
+            Text(
+                obj.name.replaceFirstChar { it.uppercase() },
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+                color = Ink,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Text("  ", fontSize = 12.sp)
             ConfidencePill(obj.confidence)
         }
-        obj.category?.let {
-            Text("category: $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        obj.category?.let { CategoryChip(it) }
         obj.fields.forEach { field ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${field.key}: ",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(field.value, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("${field.key}: ", fontSize = 13.sp, color = Muted)
+                Text(field.value, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Ink, modifier = Modifier.weight(1f, fill = false))
                 Text("  ", fontSize = 12.sp)
                 ConfidencePill(field.confidence, small = true)
             }
@@ -530,19 +352,45 @@ private fun ObjectBlock(obj: CapturedObjectUi) {
 }
 
 @Composable
+private fun CategoryChip(category: String) {
+    M3Surface(color = Accent.copy(alpha = 0.10f), shape = RoundedCornerShape(50)) {
+        Text(
+            category,
+            color = Accent,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun QualityChip(modifier: Modifier = Modifier) {
+    M3Surface(color = Color(0xFF1F2937).copy(alpha = 0.82f), shape = RoundedCornerShape(50), modifier = modifier) {
+        Text(
+            "⚠ best available — low quality frame",
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
 private fun ConfidencePill(confidence: Double, small: Boolean = false) {
     val pct = (confidence * 100).toInt()
     val color = when {
-        confidence >= 0.85 -> Color(0xFF2E7D32)
-        confidence >= 0.60 -> Color(0xFFF9A825)
-        else -> Color(0xFFC62828)
+        confidence >= 0.85 -> Color(0xFF177245)
+        confidence >= 0.60 -> Color(0xFFB7791F)
+        else -> Color(0xFFB4232C)
     }
-    M3Surface(color = color.copy(alpha = 0.15f), shape = RoundedCornerShape(50)) {
+    M3Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(50)) {
         Text(
             "$pct%",
             color = color,
             fontSize = if (small) 11.sp else 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
         )
     }
@@ -551,64 +399,17 @@ private fun ConfidencePill(confidence: Double, small: Boolean = false) {
 @Composable
 private fun LineItemRow(item: LineItemUi) {
     val qty = if (item.quantity % 1.0 == 0.0) item.quantity.toInt().toString() else item.quantity.toString()
-    Column(Modifier.padding(vertical = 2.dp)) {
-        Row {
-            Text(
-                item.code,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text("  $qty ${item.unit}", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Canvas, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(item.description, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+            Text(item.code, fontSize = 11.sp, color = Muted)
         }
-        Text(item.description, fontSize = 13.sp)
-        if (item.rationale.isNotBlank()) {
-            Text(
-                item.rationale,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-/* ---------------- JSON ---------------- */
-
-@Composable
-private fun JsonSection(json: String) {
-    var expanded by remember { mutableStateOf(false) }
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14181D))) {
-        Column(Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "JSON job record",
-                    color = Color(0xFFE6E9F0),
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "Hide" else "Show")
-                }
-            }
-            if (expanded) {
-                Box(
-                    Modifier
-                        .padding(top = 8.dp)
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        json,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = Color(0xFFBFE3C6),
-                    )
-                }
-            }
-        }
+        Text("$qty ${item.unit}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink)
     }
 }

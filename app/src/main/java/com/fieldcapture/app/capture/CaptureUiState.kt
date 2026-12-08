@@ -44,6 +44,12 @@ data class CaptureCardUi(
     val objects: List<CapturedObjectUi>,
     val evidenceCount: Int,
     val lineItems: List<LineItemUi>,
+    /** JPEG bytes of the best evidence frame, shown as the card's photo; null if none kept. */
+    val image: ByteArray? = null,
+    /** True when the best available frame was below the quality gate — shown as a caution, not dropped. */
+    val belowQualityBar: Boolean = false,
+    /** The gate's cue for a below-bar capture, e.g. "too blurry — hold steady". */
+    val qualityNote: String? = null,
 )
 
 /** The whole screen state. */
@@ -74,4 +80,8 @@ data class CaptureUiState(
     val deepgramAvailable: Boolean = false,
     /** True while the walk-through audio is being transcribed by Deepgram. */
     val transcribing: Boolean = false,
+    /** True while replaying the walk-through's transcriptions into the DAT Speech session. */
+    val audioReplaying: Boolean = false,
+    /** True while a picked video is being imported/transcoded before the walk-through starts. */
+    val preparingVideo: Boolean = false,
 )

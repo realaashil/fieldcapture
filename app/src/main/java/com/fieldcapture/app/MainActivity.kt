@@ -21,6 +21,14 @@ class MainActivity : ComponentActivity() {
     private val micPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private var vmRef: CaptureViewModel? = null
+
+    // Video picker (single-tap photo picker, videos only); the ViewModel imports + runs it.
+    private val pickVideo =
+        registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+            if (uri != null) vmRef?.onVideoPicked(uri)
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
@@ -31,11 +39,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             FieldCaptureTheme {
                 val vm: CaptureViewModel = viewModel()
+                vmRef = vm
                 val state by vm.uiState.collectAsStateWithLifecycle()
                 CaptureScreen(
                     state = state,
                     actions = CaptureActions(
                         onRunDemo = vm::runDemo,
+                        onPickVideo = {
+                            pickVideo.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.VideoOnly,
+                                ),
+                            )
+                        },
+                        // "Try sample" streams the bundled HEVC walk-through (no pick/transcode).
+                        onUseCamera = vm::runDemo,
                         onEndSession = vm::endSession,
                         onSimulateDisconnect = vm::simulateDisconnect,
                         onCapture = vm::capture,

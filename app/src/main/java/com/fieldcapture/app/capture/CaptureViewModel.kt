@@ -1,6 +1,7 @@
 package com.fieldcapture.app.capture
 
 import android.app.Application
+import android.net.Uri
 import android.os.SystemClock
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
@@ -10,6 +11,8 @@ import com.fieldcapture.app.dat.DatController
 import com.fieldcapture.app.extract.GeminiExtractor
 import com.fieldcapture.app.voice.AudioTrackExtractor
 import com.fieldcapture.app.voice.DeepgramClient
+import com.fieldcapture.app.voice.GeminiNarrationClassifier
+import com.fieldcapture.app.video.HevcVideoTranscoder
 import com.fieldcapture.app.voice.VoiceInput
 import com.fieldcapture.domain.capture.CaptureOutcome
 import com.fieldcapture.domain.capture.CapturePipeline
@@ -21,8 +24,7 @@ import com.fieldcapture.domain.job.JobRecordJson
 import com.fieldcapture.domain.job.LineItem
 import com.fieldcapture.domain.queue.FileCaptureQueue
 import com.fieldcapture.domain.queue.QueueProcessor
-import com.fieldcapture.domain.voice.TimedCommandExtractor
-import com.fieldcapture.domain.voice.VoiceCommand
+import com.fieldcapture.domain.voice.WalkthroughPlanner
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +71,18 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     // commands in sync with the streamed video. Key from local.properties via BuildConfig.
     private val deepgram = DeepgramClient(BuildConfig.DEEPGRAM_API_KEY)
 
+    // Plans the timed captures from a transcript: the explicit command grammar (fast path) plus
+    // natural narration that the classifier below keeps. Pure :domain logic.
+    private val planner = WalkthroughPlanner()
+
+    // Decides which lines of natural narration ("this sink needs cleaning") are worth a capture,
+    // so a plainly-spoken walk-through works without the rigid "capture …" grammar. Same Gemini
+    // key as extraction; when absent, the audio path falls back to explicit commands only.
+    private val narrationClassifier = GeminiNarrationClassifier(
+        apiKey = BuildConfig.GEMINI_API_KEY,
+        model = BuildConfig.GEMINI_MODEL,
+    )
+
     // The accumulating job record across captures — the app's primary deliverable.
     private val jobId = "job-${System.currentTimeMillis()}"
     private val createdAt = Instant.now().toString()
@@ -88,6 +102,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
         if (_uiState.value.online && queue.size() > 0) drainQueue()
 
+        // Transcriptions arriving through the real DAT Speech session drive a capture — exactly as
+        // the glasses mic would on real hardware. On the mock these are the clip's Deepgram
+        // transcriptions, injected by captureFromWalkthroughAudio and delivered via DAT Speech.
+        viewModelScope.launch {
+            controller.transcriptions.collect { transcript -> capture(transcript) }
+        }
+
         // Mirror the DAT lifecycle (session/device/status/error) into the screen state, keeping the
         // view-model-owned capture results intact.
         viewModelScope.launch {
@@ -104,8 +125,65 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** One-tap demo bring-up: enable mock, pair, power on + don, set the bundled video feed, start session + stream. */
-    fun runDemo() = controller.runDemo()
+    /**
+     * One-tap demo bring-up: enable mock, pair, power on + don, set the bundled video feed, start
+     * session + stream. If a Deepgram key is present, also kick the walk-through audio pipeline
+     * right away — transcription runs in parallel with bring-up, so the plan is ready by the time
+     * the clip reaches the first spoken moment and the captures land on the frames the tech framed.
+     */
+    fun runDemo() {
+        controller.runDemo()
+        if (deepgram.available && !_uiState.value.transcribing && !_uiState.value.audioReplaying) {
+            captureFromWalkthroughAudio()
+        }
+    }
+
+    /**
+     * Import a user-picked walk-through video and run the full loop on it. Copies the content URI
+     * into app storage, hands it to the DAT mock as the camera feed, then runs the walk-through.
+     * (Transcode-to-HEVC is added here if the mock rejects the picked codec.)
+     */
+    fun onVideoPicked(uri: Uri) {
+        if (_uiState.value.preparingVideo) return
+        viewModelScope.launch {
+            resetFindings()
+            _uiState.update { it.copy(preparingVideo = true, statusLine = "Preparing your video…") }
+            val app = getApplication<Application>()
+            val raw = File(app.filesDir, "picked_raw.mp4")
+            val hevc = File(app.filesDir, "picked_walkthrough.mp4")
+
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.contentResolver.openInputStream(uri)?.use { input ->
+                        raw.outputStream().use { output -> input.copyTo(output) }
+                    } ?: error("could not open the selected video")
+                }.isSuccess
+            }
+            if (!copied || raw.length() == 0L) {
+                _uiState.update { it.copy(preparingVideo = false, error = "Couldn't read that video.") }
+                return@launch
+            }
+
+            // The DAT mock streams HEVC on Android; transcode the pick (usually H.264) first.
+            val result = withContext(Dispatchers.Default) { HevcVideoTranscoder.transcode(raw, hevc) }
+            raw.delete()
+            if (!result.ok) {
+                _uiState.update { it.copy(preparingVideo = false, error = "Couldn't prepare that video: ${result.reason}") }
+                return@launch
+            }
+
+            controller.setWalkthroughVideo(hevc)
+            _uiState.update { it.copy(preparingVideo = false) }
+            runDemo()
+        }
+    }
+
+    /** Clear the previous walk-through's findings so a new pick starts fresh. */
+    private fun resetFindings() {
+        captures.clear()
+        lineItems.clear()
+        _uiState.update { it.copy(captures = emptyList(), jobJson = "", retakeHint = null) }
+    }
 
     /** Create + start a DAT session against the paired mock device. */
     fun startSession() = controller.startSession()
@@ -152,17 +230,23 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
             is SelectResult.Ready -> {
                 if (!_uiState.value.online) {
-                    queue.enqueue(selected.transcript, selected.intent, selected.images, selected.evidence)
+                    queue.enqueue(
+                        selected.transcript, selected.intent, selected.images, selected.evidence,
+                        selected.belowQualityBar, selected.qualityNote,
+                    )
                     _uiState.update { it.copy(retakeHint = null, queuedCount = queue.size()) }
                     return
                 }
                 val captured = try {
-                    pipeline.finish(selected.intent, selected.transcript, selected.images, selected.evidence)
+                    pipeline.finish(
+                        selected.intent, selected.transcript, selected.images, selected.evidence,
+                        selected.belowQualityBar, selected.qualityNote,
+                    )
                 } catch (e: Exception) {
                     _uiState.update { it.copy(error = "Extraction failed: ${e.message}") }
                     return
                 }
-                addCaptured(captured)
+                addCaptured(captured, selected.images.firstOrNull())
                 _uiState.update { it.copy(retakeHint = null) }
             }
         }
@@ -170,15 +254,19 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     /**
      * Audio-driven hands-free capture: transcribe the walk-through clip's own audio track with
-     * Deepgram, parse it into the three commands with their spoken timestamps, then replay each in
-     * sync with the streamed video. One clip drives the whole loop. This is the cloud-STT adapter
-     * the design anticipated; it is NOT the glasses mic (DAT's mock has no audio path).
+     * Deepgram, turn it into timed captures, then replay each in sync with the streamed video. One
+     * clip drives the whole loop. This is the cloud-STT adapter the design anticipated; it is NOT
+     * the glasses mic (DAT's mock has no audio path).
      *
-     * Alignment is a wall clock anchored at replay start, so for content-accurate capture trigger
-     * this right as the walk-through begins streaming.
+     * A clip may be narrated two ways, and both work: the explicit command grammar ("capture
+     * nameplate", "note: …"), parsed deterministically; and ordinary natural speech ("this sink
+     * needs cleaning"), which Gemini triages line-by-line into the ones worth a capture (each kept
+     * line's own words become the extractor's context + the recorded note). Alignment is a wall
+     * clock anchored at replay start, so for content-accurate capture trigger this right as the
+     * walk-through begins streaming.
      */
     fun captureFromWalkthroughAudio() {
-        if (_uiState.value.busy || _uiState.value.transcribing) return
+        if (_uiState.value.transcribing || _uiState.value.audioReplaying) return
         if (!deepgram.available) {
             _uiState.update { it.copy(error = "No Deepgram key — add deepgram_api_key to local.properties and rebuild.") }
             return
@@ -187,7 +275,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             it.copy(transcribing = true, retakeHint = null, statusLine = "Transcribing walk-through audio (Deepgram)…")
         }
         viewModelScope.launch {
-            val timed = try {
+            val plan = try {
                 val m4a = withContext(Dispatchers.IO) {
                     AudioTrackExtractor.extractM4a(controller.walkthroughFile(), getApplication<Application>().cacheDir)
                 }
@@ -202,46 +290,87 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val utterances = deepgram.transcribe(m4a.readBytes(), AudioTrackExtractor.CONTENT_TYPE)
                 m4a.delete()
-                TimedCommandExtractor().fromUtterances(utterances)
+
+                // Explicit commands are kept as-is; natural narration is triaged by Gemini. If the
+                // classifier is unavailable or errors, fall back to the explicit commands only.
+                val candidates = planner.narrationCandidates(utterances)
+                val kept = if (candidates.isNotEmpty() && narrationClassifier.available) {
+                    _uiState.update { it.copy(statusLine = "Classifying ${candidates.size} spoken observation(s) (Gemini)…") }
+                    try {
+                        narrationClassifier.keptIndices(candidates)
+                    } catch (e: Exception) {
+                        emptySet()
+                    }
+                } else {
+                    emptySet()
+                }
+                planner.plan(utterances, kept)
             } catch (e: Exception) {
                 _uiState.update { it.copy(transcribing = false, error = "Transcription failed: ${e.message}") }
                 return@launch
             }
 
-            if (timed.isEmpty()) {
-                _uiState.update { it.copy(transcribing = false, statusLine = "No commands heard in the walk-through audio.") }
+            if (plan.isEmpty()) {
+                _uiState.update { it.copy(transcribing = false, statusLine = "No capture-worthy speech in the walk-through audio.") }
                 return@launch
             }
 
             _uiState.update {
-                it.copy(transcribing = false, busy = true, statusLine = "Heard ${timed.size} command(s) — replaying in sync…")
+                it.copy(transcribing = false, audioReplaying = true, statusLine = "Heard ${plan.size} transcription(s) — replaying through DAT Speech…")
             }
             try {
-                val base = SystemClock.elapsedRealtime()
-                for ((i, tc) in timed.withIndex()) {
-                    val wait = base + tc.atMs - SystemClock.elapsedRealtime()
-                    if (wait > 0) delay(wait)
-                    val transcript = transcriptOf(tc.command)
-                    _uiState.update { it.copy(statusLine = "Audio command ${i + 1}/${timed.size}: $transcript") }
-                    runCapture(transcript)
+                awaitStreaming() // bring-up may still be finishing; the pts clock starts with the stream
+                for ((i, tc) in plan.withIndex()) {
+                    awaitVideoTime(tc.atMs)
+                    awaitNotBusy() // let any prior capture finish before injecting the next
+                    _uiState.update { it.copy(statusLine = "DAT Speech ${i + 1}/${plan.size}: ${tc.transcript}") }
+                    // Deliver the transcription through the real DAT Speech session; the observer
+                    // in init picks it up and runs the capture — the honest trigger path.
+                    controller.injectTranscription(tc.transcript)
+                    awaitBusy() // wait for that capture to actually start before moving on
                 }
+                awaitNotBusy()
                 _uiState.update { it.copy(statusLine = "Walk-through audio complete — ${captures.size} capture(s).") }
             } finally {
-                _uiState.update { it.copy(busy = false) }
+                _uiState.update { it.copy(audioReplaying = false) }
             }
         }
     }
 
-    /** Render a parsed command back to a canonical transcript for the capture pipeline/record. */
-    private fun transcriptOf(command: VoiceCommand): String = when (command) {
-        is VoiceCommand.CaptureNameplate -> "capture nameplate"
-        is VoiceCommand.CaptureDamage -> buildString {
-            append("capture damage")
-            command.room?.let { append(", ").append(it) }
-            command.surface?.let { append(", ").append(it) }
+    /** Wait (bounded) until the camera stream is live, so the pts clock and Speech session are ready. */
+    private suspend fun awaitStreaming(timeoutMs: Long = 20_000L) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (_uiState.value.session != SessionPhase.STREAMING && SystemClock.elapsedRealtime() < deadline) {
+            delay(SYNC_POLL_MS)
         }
-        is VoiceCommand.Note -> "note: ${command.text}"
-        is VoiceCommand.Unrecognized -> command.transcript
+    }
+
+    /** Wait (bounded) until no capture is in flight, so a replayed injection isn't dropped. */
+    private suspend fun awaitNotBusy(timeoutMs: Long = 20_000L) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (_uiState.value.busy && SystemClock.elapsedRealtime() < deadline) delay(SYNC_POLL_MS)
+    }
+
+    /** Wait (briefly) until the injected transcription has started a capture, so sequencing holds. */
+    private suspend fun awaitBusy(timeoutMs: Long = 3_000L) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (!_uiState.value.busy && SystemClock.elapsedRealtime() < deadline) delay(SYNC_POLL_MS)
+    }
+
+    /**
+     * Wait until the streamed video's own presentation clock reaches [atMs] (bounded), so a capture
+     * lands on the frame that was on screen when the words were spoken — keyed to the clip's
+     * timeline, not drifting with transcription/network latency. If the clip has already passed that
+     * moment (replay started late), fire immediately; never block longer than [MAX_SYNC_WAIT_MS].
+     */
+    private suspend fun awaitVideoTime(atMs: Long) {
+        val targetUs = atMs * 1_000L
+        val deadline = SystemClock.elapsedRealtime() + MAX_SYNC_WAIT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val pts = controller.latestFrameTimeUs()
+            if (pts < 0 || pts >= targetUs) return
+            delay(SYNC_POLL_MS)
+        }
     }
 
     /** Start phone-mic STT; the recognized transcript is parsed + captured just like a typed one. */
@@ -302,7 +431,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /** Fold one finished capture into the accumulating job record + UI. */
-    private fun addCaptured(outcome: CaptureOutcome.Captured) {
+    private fun addCaptured(outcome: CaptureOutcome.Captured, image: ByteArray? = null) {
         captures += outcome.capture
         lineItems += outcome.lineItems
         val card = CaptureCardUi(
@@ -310,6 +439,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             objects = outcome.capture.objects.map { it.toUi() },
             evidenceCount = outcome.capture.evidence.size,
             lineItems = outcome.lineItems.map { it.toUi() },
+            belowQualityBar = outcome.capture.belowQualityBar,
+            qualityNote = outcome.capture.qualityNote,
+            image = image,
         )
         _uiState.update { it.copy(captures = it.captures + card, jobJson = encodeJob()) }
     }
@@ -339,5 +471,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         super.onCleared()
         voiceInput.stop()
         controller.dispose()
+    }
+
+    private companion object {
+        // Replay alignment: poll the video's presentation clock this often, and never wait longer
+        // than this for a spoken moment to arrive (so a short/stalled clip can't hang the replay).
+        const val SYNC_POLL_MS = 50L
+        const val MAX_SYNC_WAIT_MS = 30_000L
     }
 }
