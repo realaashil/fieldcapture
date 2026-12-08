@@ -76,6 +76,26 @@ class CommandParserTest {
     }
 
     @Test
+    fun `tolerates the STT variant where capture damage is heard as capture damaged`() {
+        // Real Deepgram output on a spoken "capture damage, kitchen, north wall".
+        assertEquals(
+            VoiceCommand.CaptureDamage(room = "kitchen", surface = "north wall"),
+            parser.parse("Capture damaged kitchen north wall."),
+        )
+    }
+
+    @Test
+    fun `tolerates nameplate heard as two words`() {
+        assertEquals(VoiceCommand.CaptureNameplate, parser.parse("capture name plate"))
+    }
+
+    @Test
+    fun `strips a leading comma STT inserts right after note`() {
+        // Deepgram smart-formats "note:" to "note," and often splits it off as its own utterance.
+        assertEquals(VoiceCommand.Note(""), parser.parse("Note,"))
+    }
+
+    @Test
     fun `unrecognized transcript is returned verbatim`() {
         assertEquals(
             VoiceCommand.Unrecognized("turn on the lights"),

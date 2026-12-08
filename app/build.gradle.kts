@@ -46,6 +46,13 @@ android {
             "GEMINI_MODEL",
             "\"${localProperties.getProperty("gemini_model", "gemini-2.5-flash")}\"",
         )
+        // Deepgram (cloud STT). Transcribes the walk-through audio track into timed commands.
+        // Key is user-supplied via local.properties (gitignored); never hardcoded or committed.
+        buildConfigField(
+            "String",
+            "DEEPGRAM_API_KEY",
+            "\"${localProperties.getProperty("deepgram_api_key", "")}\"",
+        )
     }
 
     buildTypes {

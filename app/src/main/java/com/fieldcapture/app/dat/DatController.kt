@@ -171,6 +171,12 @@ class DatController(
 
     fun snapshotFrames(): List<RawFrame> = synchronized(bufferLock) { frameBuffer.toList() }
 
+    /** The on-disk walk-through clip currently feeding the mock camera (its audio track is the STT source). */
+    fun walkthroughFile(): File = File(app.filesDir, ASSET).also { if (!it.exists()) copyAssetToFiles() }
+
+    /** Presentation time (µs) of the most recent buffered frame, for aligning audio commands to video. */
+    fun latestFrameTimeUs(): Long = synchronized(bufferLock) { frameBuffer.lastOrNull()?.timeUs ?: -1L }
+
     // ---- bring-up ----
 
     private fun ensureInitialized() {

@@ -33,7 +33,13 @@ Confirmed from docs, plus findings gathered from the DAT GitHub issues/discussio
 first-hand during the spike; marked *community* where not yet confirmed):
 
 - The Mock Device Kit's UI covers **camera only** for *media* — **no mic/audio/speech** control
-  (confirmed on-emulator), so voice stays on the phone mic. But the panel also exposes device
+  (confirmed on-emulator), so voice stays off the glasses. We run it two ways: the **phone mic**
+  (Android `SpeechRecognizer`), and — because the mock camera is fed a *video file* — that clip's
+  **own audio track**, transcribed by **Deepgram** (`/v1/listen`, utterance timestamps) and replayed
+  as timed commands in sync with the stream. The latter makes one recorded walk-through drive the
+  whole loop hands-free and reproducibly. Real STT is messier than the grammar assumes (it hears
+  "capture **damaged**"; it splits "note:" off from its body), which is handled in the parser and the
+  timed-command extractor rather than wished away. But the panel also exposes device
   **state** (Power / Donned / Unfolded), **captouch** (Tap / Tap-and-hold), a **camera-source**
   picker (Front camera / Back camera / **Video file** — our deterministic H.265 path), and a
   **"Simulate DAT app update-required error"** button. The MCP "simulate speech" claim stays

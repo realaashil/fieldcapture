@@ -42,6 +42,9 @@ class MainActivity : ComponentActivity() {
                         onSetSurface = vm::setSurface,
                         onClearError = vm::clearError,
                         onSetOnline = vm::setOnline,
+                        onStartVoice = vm::startListening,
+                        onStopVoice = vm::stopListening,
+                        onCaptureFromAudio = vm::captureFromWalkthroughAudio,
                     ),
                 )
             }

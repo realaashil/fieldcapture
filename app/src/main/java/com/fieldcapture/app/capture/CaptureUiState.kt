@@ -70,4 +70,8 @@ data class CaptureUiState(
     val listening: Boolean = false,
     /** Live partial transcript shown while listening; null when idle. */
     val partialTranscript: String? = null,
+    /** Whether a Deepgram key is configured, enabling audio-track → commands. */
+    val deepgramAvailable: Boolean = false,
+    /** True while the walk-through audio is being transcribed by Deepgram. */
+    val transcribing: Boolean = false,
 )

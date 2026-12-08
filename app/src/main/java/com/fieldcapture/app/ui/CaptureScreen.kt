@@ -77,6 +77,7 @@ data class CaptureActions(
     val onSetOnline: (Boolean) -> Unit = {},
     val onStartVoice: () -> Unit = {},
     val onStopVoice: () -> Unit = {},
+    val onCaptureFromAudio: () -> Unit = {},
 )
 
 private val QUICK_COMMANDS = listOf(
@@ -314,6 +315,14 @@ private fun ControlsSection(state: CaptureUiState, actions: CaptureActions) {
         }
         OutlinedButton(onClick = actions.onSimulateDisconnect, enabled = sessionLive) {
             Text("Simulate disconnect")
+        }
+        if (state.deepgramAvailable) {
+            Button(
+                onClick = actions.onCaptureFromAudio,
+                enabled = state.session == SessionPhase.STREAMING && !state.busy && !state.transcribing,
+            ) {
+                Text(if (state.transcribing) "Transcribing…" else "Walk-through audio → commands")
+            }
         }
     }
 }

@@ -1,12 +1,15 @@
 package com.fieldcapture.app.capture
 
 import android.app.Application
+import android.os.SystemClock
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fieldcapture.app.BuildConfig
 import com.fieldcapture.app.dat.DatController
 import com.fieldcapture.app.extract.GeminiExtractor
+import com.fieldcapture.app.voice.AudioTrackExtractor
+import com.fieldcapture.app.voice.DeepgramClient
 import com.fieldcapture.app.voice.VoiceInput
 import com.fieldcapture.domain.capture.CaptureOutcome
 import com.fieldcapture.domain.capture.CapturePipeline
@@ -18,9 +21,12 @@ import com.fieldcapture.domain.job.JobRecordJson
 import com.fieldcapture.domain.job.LineItem
 import com.fieldcapture.domain.queue.FileCaptureQueue
 import com.fieldcapture.domain.queue.QueueProcessor
+import com.fieldcapture.domain.voice.TimedCommandExtractor
+import com.fieldcapture.domain.voice.VoiceCommand
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +65,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     // no recognizer exists, e.g. a bare emulator).
     private val voiceInput = VoiceInput(application)
 
+    // Cloud STT for the walk-through's own audio track: transcribe once, then replay the parsed
+    // commands in sync with the streamed video. Key from local.properties via BuildConfig.
+    private val deepgram = DeepgramClient(BuildConfig.DEEPGRAM_API_KEY)
+
     // The accumulating job record across captures — the app's primary deliverable.
     private val jobId = "job-${System.currentTimeMillis()}"
     private val createdAt = Instant.now().toString()
@@ -69,7 +79,13 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         // Surface any captures left queued from a previous run (process-death durability) and,
         // if we're online, drain that backlog now — a relaunch with connectivity back uploads
         // everything that was captured offline, without re-capturing.
-        _uiState.update { it.copy(queuedCount = queue.size(), voiceAvailable = voiceInput.available) }
+        _uiState.update {
+            it.copy(
+                queuedCount = queue.size(),
+                voiceAvailable = voiceInput.available,
+                deepgramAvailable = deepgram.available,
+            )
+        }
         if (_uiState.value.online && queue.size() > 0) drainQueue()
 
         // Mirror the DAT lifecycle (session/device/status/error) into the screen state, keeping the
@@ -112,33 +128,120 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
      * is persisted to the durable queue and extracted later on reconnect — nothing is lost.
      */
     fun capture(transcript: String) {
-        if (_uiState.value.busy) return
+        if (_uiState.value.busy || _uiState.value.transcribing) return
         _uiState.update { it.copy(busy = true, retakeHint = null) }
         viewModelScope.launch {
-            val frames = controller.snapshotFrames()
-            when (val selected = withContext(Dispatchers.Default) { pipeline.gateAndSelect(transcript, frames) }) {
-                is SelectResult.Retake ->
-                    _uiState.update { it.copy(busy = false, retakeHint = selected.reason) }
-
-                is SelectResult.Ready -> {
-                    if (!_uiState.value.online) {
-                        queue.enqueue(selected.transcript, selected.intent, selected.images, selected.evidence)
-                        _uiState.update {
-                            it.copy(busy = false, retakeHint = null, queuedCount = queue.size())
-                        }
-                        return@launch
-                    }
-                    val captured = try {
-                        pipeline.finish(selected.intent, selected.transcript, selected.images, selected.evidence)
-                    } catch (e: Exception) {
-                        _uiState.update { it.copy(busy = false, error = "Extraction failed: ${e.message}") }
-                        return@launch
-                    }
-                    addCaptured(captured)
-                    _uiState.update { it.copy(busy = false, retakeHint = null) }
-                }
+            try {
+                runCapture(transcript)
+            } finally {
+                _uiState.update { it.copy(busy = false) }
             }
         }
+    }
+
+    /**
+     * The core loop for one command, without the busy-guard/launch wrapper, so it can be driven
+     * both by a single [capture] and sequentially by the audio replay. The gate + best-frame
+     * selection run on-device; only extraction needs the VLM, and an offline capture is queued.
+     */
+    private suspend fun runCapture(transcript: String) {
+        val frames = controller.snapshotFrames()
+        when (val selected = withContext(Dispatchers.Default) { pipeline.gateAndSelect(transcript, frames) }) {
+            is SelectResult.Retake ->
+                _uiState.update { it.copy(retakeHint = selected.reason) }
+
+            is SelectResult.Ready -> {
+                if (!_uiState.value.online) {
+                    queue.enqueue(selected.transcript, selected.intent, selected.images, selected.evidence)
+                    _uiState.update { it.copy(retakeHint = null, queuedCount = queue.size()) }
+                    return
+                }
+                val captured = try {
+                    pipeline.finish(selected.intent, selected.transcript, selected.images, selected.evidence)
+                } catch (e: Exception) {
+                    _uiState.update { it.copy(error = "Extraction failed: ${e.message}") }
+                    return
+                }
+                addCaptured(captured)
+                _uiState.update { it.copy(retakeHint = null) }
+            }
+        }
+    }
+
+    /**
+     * Audio-driven hands-free capture: transcribe the walk-through clip's own audio track with
+     * Deepgram, parse it into the three commands with their spoken timestamps, then replay each in
+     * sync with the streamed video. One clip drives the whole loop. This is the cloud-STT adapter
+     * the design anticipated; it is NOT the glasses mic (DAT's mock has no audio path).
+     *
+     * Alignment is a wall clock anchored at replay start, so for content-accurate capture trigger
+     * this right as the walk-through begins streaming.
+     */
+    fun captureFromWalkthroughAudio() {
+        if (_uiState.value.busy || _uiState.value.transcribing) return
+        if (!deepgram.available) {
+            _uiState.update { it.copy(error = "No Deepgram key — add deepgram_api_key to local.properties and rebuild.") }
+            return
+        }
+        _uiState.update {
+            it.copy(transcribing = true, retakeHint = null, statusLine = "Transcribing walk-through audio (Deepgram)…")
+        }
+        viewModelScope.launch {
+            val timed = try {
+                val m4a = withContext(Dispatchers.IO) {
+                    AudioTrackExtractor.extractM4a(controller.walkthroughFile(), getApplication<Application>().cacheDir)
+                }
+                if (m4a == null) {
+                    _uiState.update {
+                        it.copy(
+                            transcribing = false,
+                            error = "The walk-through clip has no audio track — load a narrated clip, or use the mic / quick-command chips.",
+                        )
+                    }
+                    return@launch
+                }
+                val utterances = deepgram.transcribe(m4a.readBytes(), AudioTrackExtractor.CONTENT_TYPE)
+                m4a.delete()
+                TimedCommandExtractor().fromUtterances(utterances)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(transcribing = false, error = "Transcription failed: ${e.message}") }
+                return@launch
+            }
+
+            if (timed.isEmpty()) {
+                _uiState.update { it.copy(transcribing = false, statusLine = "No commands heard in the walk-through audio.") }
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(transcribing = false, busy = true, statusLine = "Heard ${timed.size} command(s) — replaying in sync…")
+            }
+            try {
+                val base = SystemClock.elapsedRealtime()
+                for ((i, tc) in timed.withIndex()) {
+                    val wait = base + tc.atMs - SystemClock.elapsedRealtime()
+                    if (wait > 0) delay(wait)
+                    val transcript = transcriptOf(tc.command)
+                    _uiState.update { it.copy(statusLine = "Audio command ${i + 1}/${timed.size}: $transcript") }
+                    runCapture(transcript)
+                }
+                _uiState.update { it.copy(statusLine = "Walk-through audio complete — ${captures.size} capture(s).") }
+            } finally {
+                _uiState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    /** Render a parsed command back to a canonical transcript for the capture pipeline/record. */
+    private fun transcriptOf(command: VoiceCommand): String = when (command) {
+        is VoiceCommand.CaptureNameplate -> "capture nameplate"
+        is VoiceCommand.CaptureDamage -> buildString {
+            append("capture damage")
+            command.room?.let { append(", ").append(it) }
+            command.surface?.let { append(", ").append(it) }
+        }
+        is VoiceCommand.Note -> "note: ${command.text}"
+        is VoiceCommand.Unrecognized -> command.transcript
     }
 
     /** Start phone-mic STT; the recognized transcript is parsed + captured just like a typed one. */

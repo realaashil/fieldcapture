@@ -27,7 +27,9 @@ Three findings from the DAT docs shape everything — see the one-page
 
 1. **The Mock Device Kit simulates the camera only — not the microphone, audio, or speech.** Its
    camera source is your phone camera (live) or a recorded **H.265** video. So the three voice
-   commands run on the **phone microphone + speech-to-text**, which the brief explicitly permits.
+   commands run on the **phone microphone + speech-to-text**, which the brief explicitly permits —
+   or, hands-free and reproducible, on the walk-through clip's **own audio track** transcribed by
+   Deepgram and replayed in sync with the video (one clip then drives the whole loop).
 2. **DAT's raw-audio and on-device `Speech` APIs are dev/beta-only** ("not for production
    publishing"), so they aren't a shippable voice path even on real glasses today.
 3. **A device disconnect is terminal.** `DeviceSession` goes to `STOPPED` with no auto-reconnect, so
@@ -37,9 +39,10 @@ Three findings from the DAT docs shape everything — see the one-page
 ## Architecture (one diagram)
 
 ```
-        phone mic ──► SpeechRecognizer ──► CommandParser ──┐  (intent hint)
-                                                           ▼
- Mock Device Kit ──► DAT DeviceSession ──► Camera Stream ──► gate + select
+     phone mic ──► SpeechRecognizer ──┐
+   audio track ──► Deepgram STT ──────┴─► CommandParser / TimedCommandExtractor ──┐ (intent hint)
+                                                                                  ▼
+ Mock Device Kit ──► DAT DeviceSession ──► Camera Stream ──────────────────► gate + select
  (phone cam / H.265 video)   │ (lifecycle,            (frames during a command →
                              │  disconnect            QualityGate scores each →
                              │  recovery)             BestFrameSelector → top-K,
@@ -60,14 +63,14 @@ Three findings from the DAT docs shape everything — see the one-page
 phone services (camera, mic). *All* the scoring-critical logic lives in a pure-Kotlin **`:domain`**
 module and a JVM **`:eval`** harness that run **without** the emulator — so the quality gate,
 best-frame selection, command parsing, extraction contract, offline queue, and job-record mapping are
-unit-tested on the JDK (**75 tests**) and evaluated against a fixed frame set. Same `CapturePipeline`
+unit-tested on the JDK (**87 tests**) and evaluated against a fixed frame set. Same `CapturePipeline`
 runs in the app and in the eval/sample generators.
 
 | Module | What's in it | Tests |
 |---|---|---|
-| `:domain` | `CapturePipeline`, `QualityGate`, `BestFrameSelector`, `CommandParser`, `Extractor` interface, `LineItemMapper` + catalogue, `JobRecord`, `FileCaptureQueue` + `QueueProcessor`, `SizeEstimator` | 58 |
+| `:domain` | `CapturePipeline`, `QualityGate`, `BestFrameSelector`, `CommandParser`, `TimedCommandExtractor` + `DeepgramTranscript` (audio→commands), `Extractor` interface, `LineItemMapper` + catalogue, `JobRecord`, `FileCaptureQueue` + `QueueProcessor`, `SizeEstimator` | 70 |
 | `:eval` | field-accuracy scoring, gate-threshold calibration, cost model, JVM Gemini extractor, sample-record generator | 17 |
-| `:app` | `DatController` (DAT lifecycle + recovery), `GeminiExtractor`, `VoiceInput` (STT), `CaptureViewModel`, Compose UI | — |
+| `:app` | `DatController` (DAT lifecycle + recovery), `GeminiExtractor`, `VoiceInput` (mic STT), `DeepgramClient` + `AudioTrackExtractor` (audio-track STT), `CaptureViewModel`, Compose UI | — |
 
 ## Setup (JDK-only path needs no Android SDK)
 
@@ -77,7 +80,7 @@ and **ImageMagick** (only to regenerate the eval fixtures).
 
 ```bash
 # 1. Pure-Kotlin domain logic + eval harness — no Android, no network:
-./gradlew :domain:test :eval:test        # 75 tests
+./gradlew :domain:test :eval:test        # 87 tests
 
 # 2. Offline eval (gate calibration + projected cost) — no network:
 ./gradlew :eval:run
@@ -98,7 +101,11 @@ and **ImageMagick** (only to regenerate the eval fixtures).
 ```properties
 gemini_api_key=YOUR_KEY_HERE
 gemini_model=gemini-2.5-flash
+deepgram_api_key=YOUR_DEEPGRAM_KEY   # optional — enables audio-track → commands
 ```
+
+The Deepgram key is only ever sent to `api.deepgram.com`. Without it, the app still runs on the
+mic / typed / quick-command paths; the "Walk-through audio → commands" control simply stays hidden.
 
 The key is read via `BuildConfig` (app) and the Gradle `environment` (eval); it is only ever sent to
 `generativelanguage.googleapis.com` as the `x-goog-api-key` header.
@@ -107,10 +114,11 @@ The key is read via `BuildConfig` (app) and the Gradle `environment` (eval); it 
 
 | Area | State |
 |------|-------|
-| Repo + Gradle + `:domain` / `:eval` / `:app` modules | ✅ building & tested (75 tests) |
+| Repo + Gradle + `:domain` / `:eval` / `:app` modules | ✅ building & tested (87 tests) |
 | DAT session lifecycle + **disconnect → recovery** (new session, re-add camera) | ✅ `DatController`, live on the emulator |
 | Camera stream (mock H.265 video) → quality gate → coverage-aware best-frame selection | ✅ done |
 | Three voice commands: phone-mic STT + parser | ✅ `VoiceInput` + `CommandParser` (see caveat) |
+| Audio-driven commands: transcribe the walk-through's **own audio track** (Deepgram) → timed commands, replayed in sync | ✅ `DeepgramClient` → `DeepgramTranscript` → `TimedCommandExtractor`, verified on the emulator |
 | Extraction: **real Gemini 2.5 Flash**, generic/open objects, per-field confidence | ✅ done |
 | JSON job record + draft line items (14-code catalogue, generic mapper) | ✅ done — [3 samples](docs/sample-records/) |
 | Offline capture queue: file-backed, drains on reconnect, survives process death | ✅ done |
@@ -148,6 +156,17 @@ Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regene
   the documented reason the **injectable transcript** path (text field + quick-command chips, also what
   the eval uses) is the reproducible one. Live mic capture needs a real device or an emulator with mic
   passthrough.
+- **Audio-driven commands transcribe the clip's *audio track*, not the glasses mic.** "Walk-through
+  audio → commands" extracts the walk-through video's audio on-device, sends it to **Deepgram**
+  (the cloud-STT adapter the design anticipated), and replays the parsed commands in sync with the
+  stream — verified end-to-end on the emulator with real Deepgram + Gemini calls. Two honest limits:
+  (1) it is still **not** the glasses microphone — DAT's mock has no audio path, so this is the
+  video's own narration; (2) replay alignment is a **wall clock** anchored at replay start, so for
+  content-accurate capture the walk-through should be triggered as it begins streaming. Real STT is
+  messy, and handling it drove two tested robustness fixes: the parser tolerates "capture **damaged**"
+  (what STT hears for "damage"), and the extractor re-joins a note that STT splits across utterances
+  (`note,` + the body). The bundled clip ships with a **placeholder TTS narration** whose words don't
+  match its synthetic frames — it proves the mechanism; a real field clip is the real demo.
 - **Latency is measured on an emulator**, not on glasses — reported as such.
 - **Eval fixtures are synthetic** (seeded ImageMagick renders with known ground truth), so accuracy is
   measured against labels we control, not a field photo set. They're deterministic and regenerable;
@@ -178,6 +197,7 @@ Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regene
 - **Claude Code** (this build): architecture, TDD of the `:domain`/`:eval` logic, the DAT mock
   integration, the Gemini extractor, the Compose UI, the eval harness, and this documentation.
 - **Context7 / web search**: Gemini REST API shape and pricing, DAT SDK specifics, Android
-  `SpeechRecognizer` details.
+  `SpeechRecognizer` details, Deepgram `/v1/listen` (utterances) + `/v1/speak` (TTS, used only to
+  synthesize the placeholder narration for testing).
 - The three sample records in `docs/sample-records/` and `docs/eval-report.md` are **generated by the
   real pipeline**, not hand-written.

@@ -21,17 +21,23 @@ class CommandParser {
         }
 
         // Capture commands: tolerate a trailing sentence punctuation mark from STT.
-        val cleaned = raw.trimEnd('.', '!', '?', ' ').trim()
+        val cleaned = raw.trimEnd('.', '!', '?', ',', ' ').trim()
         val lower = cleaned.lowercase()
 
-        return when {
-            lower.startsWith(DAMAGE_PREFIX) -> {
-                val rest = cleaned.substring(DAMAGE_PREFIX.length).trimStart(',', ' ').trim()
-                parseDamage(rest)
-            }
-            lower == NAMEPLATE -> VoiceCommand.CaptureNameplate
-            else -> VoiceCommand.Unrecognized(raw)
+        // Must be the word "capture", not just a prefix ("capturing…").
+        if (lower != CAPTURE && !lower.startsWith("$CAPTURE ")) return VoiceCommand.Unrecognized(raw)
+        val after = cleaned.substring(CAPTURE.length).trimStart(',', ':', ' ').trim()
+        val afterLower = after.lowercase()
+
+        // "damage", and the shapes STT actually returns for it: "damaged", "damages".
+        DAMAGE_WORD.find(after)?.let { m ->
+            val rest = after.substring(m.range.last + 1).trimStart(',', ':', ' ').trim()
+            return parseDamage(rest)
         }
+        // "nameplate", or "name plate" when STT splits it into two words.
+        if (afterLower == "nameplate" || afterLower == "name plate") return VoiceCommand.CaptureNameplate
+
+        return VoiceCommand.Unrecognized(raw)
     }
 
     private fun parseDamage(rest: String): VoiceCommand.CaptureDamage {
@@ -55,9 +61,11 @@ class CommandParser {
     }
 
     private companion object {
-        const val NAMEPLATE = "capture nameplate"
-        const val DAMAGE_PREFIX = "capture damage"
-        val NOTE_REGEX = Regex("""^note\b:?\s*(.*)$""", RegexOption.IGNORE_CASE)
+        const val CAPTURE = "capture"
+        // "note" with the separator STT puts after it (":" or the smart-formatted ",") consumed.
+        val NOTE_REGEX = Regex("""^note\b[:,]?\s*(.*)$""", RegexOption.IGNORE_CASE)
+        // The damage trigger word as STT variously hears it, anchored at the start.
+        val DAMAGE_WORD = Regex("""^damage[ds]?\b""", RegexOption.IGNORE_CASE)
         val WHITESPACE = Regex("""\s+""")
     }
 }
