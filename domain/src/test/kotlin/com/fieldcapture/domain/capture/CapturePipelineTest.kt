@@ -107,6 +107,48 @@ class CapturePipelineTest {
     }
 
     @Test
+    fun `the frame chooser's pick becomes the evidence image index`() = runTest {
+        val chooser = object : FrameChooser {
+            override suspend fun choose(transcript: String?, images: List<ByteArray>): Int = 2
+        }
+        val pipeline = CapturePipeline(
+            extractor = MockExtractor.returning(waterDrywall),
+            frameChooser = chooser,
+        )
+
+        val captured = pipeline.run("capture nameplate", frames(sharp(), n = 4)) as CaptureOutcome.Captured
+
+        assertEquals(2, captured.evidenceImageIndex, "the chooser's pick should drive which photo is shown")
+    }
+
+    @Test
+    fun `an out-of-range chooser pick is clamped to the kept images`() = runTest {
+        val chooser = object : FrameChooser {
+            override suspend fun choose(transcript: String?, images: List<ByteArray>): Int = 99
+        }
+        val pipeline = CapturePipeline(
+            extractor = MockExtractor.returning(waterDrywall),
+            frameChooser = chooser,
+        )
+
+        val captured = pipeline.run("capture nameplate", frames(sharp(), n = 4)) as CaptureOutcome.Captured
+
+        assertTrue(
+            captured.evidenceImageIndex in 0..captured.capture.evidence.lastIndex,
+            "index ${captured.evidenceImageIndex} must be a real kept frame (0..${captured.capture.evidence.lastIndex})",
+        )
+    }
+
+    @Test
+    fun `with no chooser the first (best-quality) frame is the evidence image`() = runTest {
+        val pipeline = CapturePipeline(extractor = MockExtractor.returning(waterDrywall))
+
+        val captured = pipeline.run("capture nameplate", frames(sharp(), n = 4)) as CaptureOutcome.Captured
+
+        assertEquals(0, captured.evidenceImageIndex)
+    }
+
+    @Test
     fun `the spoken command is recorded as the capture intent`() = runTest {
         val pipeline = CapturePipeline(extractor = MockExtractor.returning(waterDrywall))
 

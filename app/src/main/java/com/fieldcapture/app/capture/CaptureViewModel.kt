@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fieldcapture.app.BuildConfig
 import com.fieldcapture.app.dat.DatController
+import com.fieldcapture.app.extract.GeminiDecisionFrameChooser
 import com.fieldcapture.app.extract.GeminiExtractor
 import com.fieldcapture.app.voice.AudioTrackExtractor
 import com.fieldcapture.app.voice.DeepgramClient
@@ -58,7 +59,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         apiKey = BuildConfig.GEMINI_API_KEY,
         model = BuildConfig.GEMINI_MODEL,
     )
-    private val pipeline = CapturePipeline(extractor = extractor)
+
+    // The "which photo?" decision model: Gemini Decision 1 scores each candidate frame against the
+    // spoken note and returns the one that best shows the named object (calibrated, zero output
+    // tokens). Same Gemini key/host; on failure or no key the pipeline falls back to the first frame.
+    private val frameChooser = GeminiDecisionFrameChooser(apiKey = BuildConfig.GEMINI_API_KEY)
+    private val pipeline = CapturePipeline(extractor = extractor, frameChooser = frameChooser)
 
     // Durable offline queue: captures taken while "offline" are persisted here (frames + evidence)
     // and extracted on reconnect, so nothing is lost across a signal drop or a process restart.
@@ -264,7 +270,11 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update { it.copy(error = "Extraction failed: ${e.message}") }
                     return
                 }
-                addCaptured(captured, selected.images.firstOrNull())
+                // Show the frame the decision model chose as the best view of the named object,
+                // not simply the sharpest (which can be a neighbour the camera panned to).
+                val evidenceImage = selected.images.getOrNull(captured.evidenceImageIndex)
+                    ?: selected.images.firstOrNull()
+                addCaptured(captured, evidenceImage)
                 _uiState.update { it.copy(retakeHint = null) }
             }
         }
@@ -491,10 +501,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         const val SYNC_POLL_MS = 50L
         const val MAX_SYNC_WAIT_MS = 30_000L
 
-        // A note selects the frames within ±0.4s of when it was spoken — tight enough that the frame
-        // shown (and extracted) is the object the tech was looking at, not a sharper neighbour the
-        // camera panned to just before/after. The gate still picks the best of this small set.
-        const val CAPTURE_HALF_WINDOW_US = 400_000L
+        // A note selects the frames within ±1.5s of when it was spoken. This is wider than the
+        // spoken instant on purpose: a tech often names a thing a beat after panning to (or before
+        // panning away from) it, so the clearest view can sit a second either side. The gate keeps a
+        // few coverage-spread candidates from this window and the decision model (Gemini Decision 1)
+        // picks the one that actually shows the named object.
+        const val CAPTURE_HALF_WINDOW_US = 1_500_000L
         const val CAPTURE_HALF_WINDOW_MS = CAPTURE_HALF_WINDOW_US / 1_000L
     }
 }

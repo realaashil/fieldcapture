@@ -10,6 +10,8 @@ import com.fieldcapture.domain.quality.GrayFrame
 import com.fieldcapture.domain.quality.QualityGate
 import com.fieldcapture.domain.voice.CommandParser
 import com.fieldcapture.domain.voice.VoiceCommand
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 
 /** A frame delivered during a capture window: luma for quality + optional encoded image for the VLM. */
 data class RawFrame(
@@ -21,8 +23,16 @@ data class RawFrame(
 
 /** Result of running one capture window through the core loop. */
 sealed interface CaptureOutcome {
-    /** Frames passed the gate; [capture] holds the extracted objects + evidence, [lineItems] the draft estimate. */
-    data class Captured(val capture: Capture, val lineItems: List<LineItem>) : CaptureOutcome
+    /**
+     * Frames passed the gate; [capture] holds the extracted objects + evidence, [lineItems] the
+     * draft estimate. [evidenceImageIndex] is which of the kept images (same order as the Ready
+     * images) best shows the subject — the one to display — as chosen by the [FrameChooser].
+     */
+    data class Captured(
+        val capture: Capture,
+        val lineItems: List<LineItem>,
+        val evidenceImageIndex: Int = 0,
+    ) : CaptureOutcome
 
     /** No frame was good enough; [reason] is the cue to show the tech (e.g. "too dark — add light"). */
     data class Retake(val reason: String) : CaptureOutcome
@@ -64,6 +74,7 @@ class CapturePipeline(
     private val selector: BestFrameSelector = BestFrameSelector(),
     private val mapper: LineItemMapper = LineItemMapper(),
     private val parser: CommandParser = CommandParser(),
+    private val frameChooser: FrameChooser? = null,
 ) {
     /** Full loop: gate + select, then (if usable frames) extract + map. Used on the online path. */
     suspend fun run(transcript: String, frames: List<RawFrame>): CaptureOutcome =
@@ -106,8 +117,15 @@ class CapturePipeline(
         evidence: List<FrameEvidence>,
         belowQualityBar: Boolean = false,
         qualityNote: String? = null,
-    ): CaptureOutcome.Captured {
-        val extraction = extractor.extract(ExtractionRequest(images = images, intent = intent, transcript = transcript))
+    ): CaptureOutcome.Captured = coroutineScope {
+        // Extraction (what is it?) and frame choice (which photo shows it best?) are independent
+        // network calls — run them together so the chooser adds no serial latency.
+        val extractionDeferred = async {
+            extractor.extract(ExtractionRequest(images = images, intent = intent, transcript = transcript))
+        }
+        val indexDeferred = async { chooseEvidenceIndex(transcript, images) }
+
+        val extraction = extractionDeferred.await()
         val capture = Capture(
             intent = intent,
             transcript = transcript,
@@ -116,7 +134,16 @@ class CapturePipeline(
             belowQualityBar = belowQualityBar,
             qualityNote = qualityNote,
         )
-        return CaptureOutcome.Captured(capture, mapper.map(extraction.objects))
+        CaptureOutcome.Captured(capture, mapper.map(extraction.objects), indexDeferred.await())
+    }
+
+    /** Ask the [FrameChooser] which kept frame to show; default to the first (best-quality) one. */
+    private suspend fun chooseEvidenceIndex(transcript: String, images: List<ByteArray>): Int {
+        val chooser = frameChooser
+        if (chooser == null || images.size <= 1) return 0
+        return runCatching { chooser.choose(transcript, images) }
+            .getOrDefault(0)
+            .coerceIn(0, images.lastIndex)
     }
 
     /** A short, generic hint passed to the VLM and stored on the capture. */
