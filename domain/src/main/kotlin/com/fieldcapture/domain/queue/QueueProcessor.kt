@@ -23,7 +23,7 @@ class QueueProcessor(
                 p.frameFiles.indices.map { FrameEvidence("f$it", 0L, 0.0) }
             }
             val captured = try {
-                pipeline.finish(p.intent ?: p.transcript, p.transcript, images, evidence)
+                pipeline.finish(p.intent ?: p.transcript, p.transcript, images, evidence, p.belowQualityBar, p.qualityNote)
             } catch (e: Exception) {
                 break // keep this and the rest queued; caller retries later
             }

@@ -13,36 +13,54 @@ data class FrameCandidate<T>(
     val report: QualityReport,
 )
 
-/** The frames kept for a capture, or a request to retake. */
+/**
+ * The frames kept for a capture.
+ * - [retakeNeeded] is true only when there was nothing to capture at all (an empty window).
+ * - [belowBar] is true when frames existed but none cleared the quality gate: we still keep the
+ *   best available (field reality — you can't always re-shoot), but the record must say so.
+ * - [reason] carries the gate's cue (e.g. "too blurry — hold steady") whenever [belowBar] or
+ *   [retakeNeeded]; null on a clean capture.
+ */
 data class Selection<T>(
     val chosen: List<FrameCandidate<T>>,
     val retakeNeeded: Boolean,
     val reason: String?,
+    val belowBar: Boolean = false,
 )
 
 /**
- * Collapses a capture window's worth of frames into at most [maxFrames] kept
- * frames, balancing quality with coverage across the window — a large object
- * (long nameplate, wide wall) can span several frames, so we don't just keep
- * the sharpest near-duplicates of one instant. If nothing passes the gate it
- * asks for a retake.
+ * Collapses a capture window's worth of frames into at most [maxFrames] kept frames, balancing
+ * quality with coverage across the window — a large object (long nameplate, wide wall) can span
+ * several frames, so we don't just keep the sharpest near-duplicates of one instant.
+ *
+ * It never discards the tech's only evidence: if frames exist it always returns the best available,
+ * preferring gate-passing frames but falling back to the best below-bar frames (flagged [belowBar])
+ * when none pass. Only a truly empty window asks for a retake.
  */
 class BestFrameSelector(private val maxFrames: Int = 3) {
 
     fun <T> select(candidates: List<FrameCandidate<T>>): Selection<T> {
+        if (candidates.isEmpty()) {
+            return Selection(emptyList(), retakeNeeded = true, reason = "no frames captured — retake", belowBar = false)
+        }
+
         val passing = candidates.filter { it.report.passed }
-        if (passing.isEmpty()) {
-            val best = candidates.maxByOrNull { it.report.score }
-            return Selection(emptyList(), retakeNeeded = true, reason = best?.report?.reason ?: "no usable frame — retake")
-        }
+        val belowBar = passing.isEmpty()
+        val pool = if (belowBar) candidates else passing
 
-        val chosen: List<FrameCandidate<T>> = if (passing.size <= maxFrames) {
-            passing
+        val chosen: List<FrameCandidate<T>> = if (pool.size <= maxFrames) {
+            pool
         } else {
-            coverageAwarePick(passing)
+            coverageAwarePick(pool)
         }
 
-        return Selection(chosen.sortedByDescending { it.report.score }, retakeNeeded = false, reason = null)
+        val reason = if (belowBar) {
+            candidates.maxByOrNull { it.report.score }?.report?.reason ?: "low-quality frame — best available"
+        } else {
+            null
+        }
+
+        return Selection(chosen.sortedByDescending { it.report.score }, retakeNeeded = false, reason = reason, belowBar = belowBar)
     }
 
     /**

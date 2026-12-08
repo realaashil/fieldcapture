@@ -12,13 +12,20 @@ data class FrameEvidence(
     val qualityScore: Double,
 )
 
-/** One voice-command capture: the raw intent/transcript, the objects the VLM found, and the frames kept as evidence. */
+/**
+ * One voice-command capture: the raw intent/transcript, the objects the VLM found, and the frames
+ * kept as evidence. [belowQualityBar] flags a capture whose best available frame did not clear the
+ * quality gate — kept rather than dropped, but honestly marked so the back office treats it with
+ * caution; [qualityNote] carries the gate's cue (e.g. "too blurry — hold steady").
+ */
 @Serializable
 data class Capture(
     val intent: String? = null,
     val transcript: String? = null,
     val objects: List<CapturedObject> = emptyList(),
     val evidence: List<FrameEvidence> = emptyList(),
+    val belowQualityBar: Boolean = false,
+    val qualityNote: String? = null,
 )
 
 /**

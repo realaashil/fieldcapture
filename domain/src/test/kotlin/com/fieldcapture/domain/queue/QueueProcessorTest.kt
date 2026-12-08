@@ -35,6 +35,22 @@ class QueueProcessorTest {
     }
 
     @Test
+    fun `a below-bar capture keeps its quality flag through the offline queue`(@TempDir tmp: File) = runTest {
+        val queue = FileCaptureQueue(tmp)
+        queue.enqueue(
+            "capture nameplate", "nameplate", listOf(byteArrayOf(1)),
+            belowQualityBar = true, qualityNote = "too blurry — hold steady",
+        )
+        val processor = QueueProcessor(queue, CapturePipeline(extractor = MockExtractor.returning(obj)))
+
+        val results = processor.drain()
+
+        assertEquals(1, results.size)
+        assertTrue(results[0].capture.belowQualityBar, "the flag must survive enqueue → drain, losing nothing")
+        assertEquals("too blurry — hold steady", results[0].capture.qualityNote)
+    }
+
+    @Test
     fun `a failed extraction keeps the capture queued for retry`(@TempDir tmp: File) = runTest {
         val queue = FileCaptureQueue(tmp)
         queue.enqueue("capture nameplate", "nameplate", listOf(byteArrayOf(1)))

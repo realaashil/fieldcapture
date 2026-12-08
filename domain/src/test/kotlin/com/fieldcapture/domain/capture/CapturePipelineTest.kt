@@ -84,12 +84,25 @@ class CapturePipelineTest {
     }
 
     @Test
-    fun `an all-blurry window asks for a retake instead of capturing`() = runTest {
+    fun `an all-blurry window still captures the best available, flagged below the quality bar`() = runTest {
         val pipeline = CapturePipeline(extractor = MockExtractor.returning(waterDrywall))
 
         val outcome = pipeline.run("capture nameplate", frames(flat()))
 
-        assertTrue(outcome is CaptureOutcome.Retake, "expected a retake, got $outcome")
+        assertTrue(outcome is CaptureOutcome.Captured, "best-available should still capture, got $outcome")
+        val captured = outcome as CaptureOutcome.Captured
+        assertTrue(captured.capture.belowQualityBar, "a below-bar window must be flagged, not silently trusted")
+        assertTrue(!captured.capture.qualityNote.isNullOrBlank(), "the gate's cue should ride along on the record")
+        assertTrue(captured.capture.evidence.isNotEmpty(), "the best-available frame is still kept as evidence")
+    }
+
+    @Test
+    fun `an empty window with no frames asks for a retake`() = runTest {
+        val pipeline = CapturePipeline(extractor = MockExtractor.returning(waterDrywall))
+
+        val outcome = pipeline.run("capture nameplate", emptyList())
+
+        assertTrue(outcome is CaptureOutcome.Retake, "nothing to capture, so retake; got $outcome")
         assertTrue((outcome as CaptureOutcome.Retake).reason.isNotBlank())
     }
 

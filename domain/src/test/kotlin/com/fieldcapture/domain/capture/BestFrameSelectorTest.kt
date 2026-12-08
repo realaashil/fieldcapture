@@ -28,16 +28,33 @@ class BestFrameSelectorTest {
     }
 
     @Test
-    fun `asks for a retake when no frame passes the gate`() {
+    fun `captures the best available frame, flagged below the quality bar, when none pass`() {
+        // The tech's only evidence must not be thrown away: keep the best of a bad window,
+        // but mark it belowBar + carry the gate's cue so the record is honest.
         val sel = selector.select(
             listOf(
                 candidate("a", 0, 0.3, passed = false),
                 candidate("b", 10, 0.2, passed = false),
             ),
         )
+        assertFalse(sel.retakeNeeded, "a non-empty window should still yield a capture")
+        assertTrue(sel.belowBar, "a window with no passing frame is below the quality bar")
+        assertEquals(listOf("a", "b"), sel.chosen.map { it.item }, "keeps the best-available frames, best score first")
+        assertTrue(sel.reason!!.contains("blur", ignoreCase = true))
+    }
+
+    @Test
+    fun `asks for a retake only when there are no frames at all`() {
+        val sel = selector.select(emptyList<FrameCandidate<String>>())
         assertTrue(sel.retakeNeeded)
         assertTrue(sel.chosen.isEmpty())
-        assertTrue(sel.reason!!.contains("blur", ignoreCase = true))
+        assertFalse(sel.belowBar)
+    }
+
+    @Test
+    fun `passing frames are not flagged below the bar`() {
+        val sel = selector.select(listOf(candidate("a", 0, 0.9), candidate("b", 10, 0.8)))
+        assertFalse(sel.belowBar)
     }
 
     @Test

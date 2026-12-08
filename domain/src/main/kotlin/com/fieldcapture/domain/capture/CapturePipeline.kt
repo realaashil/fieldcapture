@@ -39,6 +39,8 @@ sealed interface SelectResult {
         val transcript: String,
         val images: List<ByteArray>,
         val evidence: List<FrameEvidence>,
+        val belowQualityBar: Boolean = false,
+        val qualityNote: String? = null,
     ) : SelectResult
 
     data class Retake(val reason: String) : SelectResult
@@ -67,7 +69,10 @@ class CapturePipeline(
     suspend fun run(transcript: String, frames: List<RawFrame>): CaptureOutcome =
         when (val selected = gateAndSelect(transcript, frames)) {
             is SelectResult.Retake -> CaptureOutcome.Retake(selected.reason)
-            is SelectResult.Ready -> finish(selected.intent, selected.transcript, selected.images, selected.evidence)
+            is SelectResult.Ready -> finish(
+                selected.intent, selected.transcript, selected.images, selected.evidence,
+                selected.belowQualityBar, selected.qualityNote,
+            )
         }
 
     /**
@@ -88,6 +93,8 @@ class CapturePipeline(
             transcript = transcript,
             images = selection.chosen.map { it.item.image },
             evidence = selection.chosen.map { FrameEvidence(it.item.id, it.timeUs, it.report.score) },
+            belowQualityBar = selection.belowBar,
+            qualityNote = selection.reason,
         )
     }
 
@@ -97,6 +104,8 @@ class CapturePipeline(
         transcript: String,
         images: List<ByteArray>,
         evidence: List<FrameEvidence>,
+        belowQualityBar: Boolean = false,
+        qualityNote: String? = null,
     ): CaptureOutcome.Captured {
         val extraction = extractor.extract(ExtractionRequest(images = images, intent = intent, transcript = transcript))
         val capture = Capture(
@@ -104,6 +113,8 @@ class CapturePipeline(
             transcript = transcript,
             objects = extraction.objects,
             evidence = evidence,
+            belowQualityBar = belowQualityBar,
+            qualityNote = qualityNote,
         )
         return CaptureOutcome.Captured(capture, mapper.map(extraction.objects))
     }

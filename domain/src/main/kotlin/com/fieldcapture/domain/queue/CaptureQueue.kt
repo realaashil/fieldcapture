@@ -21,6 +21,8 @@ data class PendingCapture(
     val intent: String? = null,
     val frameFiles: List<String> = emptyList(),
     val evidence: List<FrameEvidence> = emptyList(),
+    val belowQualityBar: Boolean = false,
+    val qualityNote: String? = null,
 )
 
 /** Durable FIFO queue of captures awaiting processing. */
@@ -30,6 +32,8 @@ interface CaptureQueue {
         intent: String?,
         frames: List<ByteArray>,
         evidence: List<FrameEvidence> = emptyList(),
+        belowQualityBar: Boolean = false,
+        qualityNote: String? = null,
     ): PendingCapture
     fun pending(): List<PendingCapture>
     fun frames(capture: PendingCapture): List<ByteArray>
@@ -59,6 +63,8 @@ class FileCaptureQueue(private val dir: File) : CaptureQueue {
         intent: String?,
         frames: List<ByteArray>,
         evidence: List<FrameEvidence>,
+        belowQualityBar: Boolean,
+        qualityNote: String?,
     ): PendingCapture {
         val id = "%013d-%s".format(System.currentTimeMillis(), UUID.randomUUID().toString().take(8))
         val frameNames = frames.mapIndexed { i, bytes ->
@@ -74,6 +80,8 @@ class FileCaptureQueue(private val dir: File) : CaptureQueue {
             intent = intent,
             frameFiles = frameNames,
             evidence = evidence,
+            belowQualityBar = belowQualityBar,
+            qualityNote = qualityNote,
         )
         // Metadata last + atomic rename, so the entry only becomes visible once complete.
         val tmp = File(dir, "$id.json.tmp")
