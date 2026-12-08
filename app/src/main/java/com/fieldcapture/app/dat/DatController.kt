@@ -18,6 +18,7 @@ import android.view.Surface
 import com.fieldcapture.app.capture.DeviceUiState
 import com.fieldcapture.app.capture.SessionPhase
 import com.fieldcapture.domain.capture.RawFrame
+import com.fieldcapture.domain.capture.framesWithin
 import com.fieldcapture.domain.quality.GrayFrame
 import com.meta.wearable.dat.camera.Camera
 import com.meta.wearable.dat.camera.Stream
@@ -69,7 +70,11 @@ class DatController(
         private const val TAG = "DatController"
         private const val ASSET = "walkthrough.mp4"
         private const val FRAME_RATE = 24
-        private const val BUFFER_CAPACITY = 12
+        // A sliding window of recent frames, kept large enough that a time-stamped note can select
+        // the frames around the moment it was spoken (±~1s) rather than whatever is live when it is
+        // delivered. ~80 frames ≈ 3s at the mock's streamed rate — comfortably covers a ±1s note
+        // window even once the stream has advanced a little past it.
+        private const val BUFFER_CAPACITY = 80
         private const val REGISTRATION_TIMEOUT_MS = 4_000L
     }
 
@@ -196,6 +201,16 @@ class DatController(
     }
 
     fun snapshotFrames(): List<RawFrame> = synchronized(bufferLock) { frameBuffer.toList() }
+
+    /**
+     * The buffered frames around a note's video timestamp ([centerUs] ± [halfWindowUs]) — the honest
+     * evidence for "the words were spoken here". Falls back to the whole buffer if the window hasn't
+     * been retained (e.g. the note's moment already scrolled out), so a capture is never empty-handed.
+     */
+    fun snapshotFramesAround(centerUs: Long, halfWindowUs: Long): List<RawFrame> {
+        val all = synchronized(bufferLock) { frameBuffer.toList() }
+        return framesWithin(all, centerUs, halfWindowUs).ifEmpty { all }
+    }
 
     /** The on-disk walk-through clip currently feeding the mock camera (its audio track is the STT source). */
     fun walkthroughFile(): File = currentVideoFile()

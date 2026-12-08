@@ -16,6 +16,7 @@ import com.fieldcapture.app.video.HevcVideoTranscoder
 import com.fieldcapture.app.voice.VoiceInput
 import com.fieldcapture.domain.capture.CaptureOutcome
 import com.fieldcapture.domain.capture.CapturePipeline
+import com.fieldcapture.domain.capture.RawFrame
 import com.fieldcapture.domain.capture.SelectResult
 import com.fieldcapture.domain.extract.CapturedObject
 import com.fieldcapture.domain.job.Capture
@@ -75,6 +76,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     // natural narration that the classifier below keeps. Pure :domain logic.
     private val planner = WalkthroughPlanner()
 
+    // True while a walk-through replay is driving captures by timestamp; suppresses the live-mic
+    // collector so a note isn't captured twice (once drifting-live, once at its true moment).
+    @Volatile private var replayActive = false
+
     // Decides which lines of natural narration ("this sink needs cleaning") are worth a capture,
     // so a plainly-spoken walk-through works without the rigid "capture …" grammar. Same Gemini
     // key as extraction; when absent, the audio path falls back to explicit commands only.
@@ -106,7 +111,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         // the glasses mic would on real hardware. On the mock these are the clip's Deepgram
         // transcriptions, injected by captureFromWalkthroughAudio and delivered via DAT Speech.
         viewModelScope.launch {
-            controller.transcriptions.collect { transcript -> capture(transcript) }
+            // Live-mic path: a transcription drives a capture on the current frames. During a
+            // walk-through replay this is suppressed — the replay captures by the note's timestamp
+            // (runCaptureAt), so the DAT Speech callback must not also fire a live, drifting capture.
+            controller.transcriptions.collect { transcript -> if (!replayActive) capture(transcript) }
         }
 
         // Mirror the DAT lifecycle (session/device/status/error) into the screen state, keeping the
@@ -222,8 +230,18 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
      * both by a single [capture] and sequentially by the audio replay. The gate + best-frame
      * selection run on-device; only extraction needs the VLM, and an offline capture is queued.
      */
-    private suspend fun runCapture(transcript: String) {
-        val frames = controller.snapshotFrames()
+    private suspend fun runCapture(transcript: String) = runCaptureWith(transcript, controller.snapshotFrames())
+
+    /**
+     * Capture keyed to a note's own video timestamp: select the buffered frames around [atMs] (the
+     * moment the words were spoken) instead of whatever is live when the note is delivered. This is
+     * what makes the walk-through deterministic — the same clip yields the same evidence every run,
+     * and a capture lands on the object the tech was looking at, not one the camera has panned to.
+     */
+    private suspend fun runCaptureAt(transcript: String, atMs: Long) =
+        runCaptureWith(transcript, controller.snapshotFramesAround(atMs * 1_000L, CAPTURE_HALF_WINDOW_US))
+
+    private suspend fun runCaptureWith(transcript: String, frames: List<RawFrame>) {
         when (val selected = withContext(Dispatchers.Default) { pipeline.gateAndSelect(transcript, frames) }) {
             is SelectResult.Retake ->
                 _uiState.update { it.copy(retakeHint = selected.reason) }
@@ -318,20 +336,26 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(transcribing = false, audioReplaying = true, statusLine = "Heard ${plan.size} transcription(s) — replaying through DAT Speech…")
             }
+            replayActive = true
             try {
                 awaitStreaming() // bring-up may still be finishing; the pts clock starts with the stream
                 for ((i, tc) in plan.withIndex()) {
-                    awaitVideoTime(tc.atMs)
-                    awaitNotBusy() // let any prior capture finish before injecting the next
-                    _uiState.update { it.copy(statusLine = "DAT Speech ${i + 1}/${plan.size}: ${tc.transcript}") }
-                    // Deliver the transcription through the real DAT Speech session; the observer
-                    // in init picks it up and runs the capture — the honest trigger path.
+                    // Wait until the far edge of the note's window has streamed, so the frames around
+                    // the spoken moment are all in the buffer, then select them by timestamp.
+                    awaitVideoTime(tc.atMs + CAPTURE_HALF_WINDOW_MS)
+                    _uiState.update { it.copy(busy = true, statusLine = "Capturing ${i + 1}/${plan.size}: ${tc.transcript}") }
+                    // Deliver the note through the real DAT Speech session (the glasses ASR surface);
+                    // the capture itself is keyed to the note's own timestamp, not the live frame.
                     controller.injectTranscription(tc.transcript)
-                    awaitBusy() // wait for that capture to actually start before moving on
+                    try {
+                        runCaptureAt(tc.transcript, tc.atMs)
+                    } finally {
+                        _uiState.update { it.copy(busy = false) }
+                    }
                 }
-                awaitNotBusy()
                 _uiState.update { it.copy(statusLine = "Walk-through audio complete — ${captures.size} capture(s).") }
             } finally {
+                replayActive = false
                 _uiState.update { it.copy(audioReplaying = false) }
             }
         }
@@ -343,18 +367,6 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         while (_uiState.value.session != SessionPhase.STREAMING && SystemClock.elapsedRealtime() < deadline) {
             delay(SYNC_POLL_MS)
         }
-    }
-
-    /** Wait (bounded) until no capture is in flight, so a replayed injection isn't dropped. */
-    private suspend fun awaitNotBusy(timeoutMs: Long = 20_000L) {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (_uiState.value.busy && SystemClock.elapsedRealtime() < deadline) delay(SYNC_POLL_MS)
-    }
-
-    /** Wait (briefly) until the injected transcription has started a capture, so sequencing holds. */
-    private suspend fun awaitBusy(timeoutMs: Long = 3_000L) {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (!_uiState.value.busy && SystemClock.elapsedRealtime() < deadline) delay(SYNC_POLL_MS)
     }
 
     /**
@@ -478,5 +490,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         // than this for a spoken moment to arrive (so a short/stalled clip can't hang the replay).
         const val SYNC_POLL_MS = 50L
         const val MAX_SYNC_WAIT_MS = 30_000L
+
+        // A note selects the frames within ±1s of when it was spoken; the gate picks the best of them.
+        const val CAPTURE_HALF_WINDOW_US = 1_000_000L
+        const val CAPTURE_HALF_WINDOW_MS = CAPTURE_HALF_WINDOW_US / 1_000L
     }
 }

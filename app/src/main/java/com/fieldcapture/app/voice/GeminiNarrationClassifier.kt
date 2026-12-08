@@ -67,11 +67,14 @@ class GeminiNarrationClassifier(
     private fun prompt(candidates: List<TranscriptUtterance>): String = buildString {
         append("You are triaging a restoration field technician's spoken walk-through of a property. ")
         append("Below are numbered lines they said aloud while looking around. ")
-        append("For EACH line decide whether it points at a specific object, piece of equipment, ")
-        append("surface, or condition the tech would want a photo of for the estimate (capture=true), ")
-        append("or is filler / an all-clear / small talk with nothing to photograph (capture=false). ")
-        append("Examples: \"this sink needs some cleaning\" -> true; \"a hanger needs a screw\" -> true; ")
-        append("\"windows are fine\" -> false (nothing to document); \"okay let's head upstairs\" -> false. ")
+        append("For EACH line decide whether it draws attention to a specific object, fixture, appliance, ")
+        append("piece of furniture, or surface worth a photo for the record (capture=true) — whether the ")
+        append("tech is flagging a problem OR just noting its condition (new, fine, dirty, loose, damaged). ")
+        append("Names may be regional or non-English: e.g. \"almari\"/\"almirah\" = wardrobe, \"nal\" = tap. ")
+        append("Only mark capture=false for lines that name no object at all: greetings, navigation, or ")
+        append("filler. Examples: \"this sink needs some cleaning\" -> true; \"a hanger needs a screw\" -> true; ")
+        append("\"this almari is brand new\" -> true; \"windows are fine\" -> true (documents the windows); ")
+        append("\"brand new\" -> false (no object); \"okay let's head upstairs\" -> false. ")
         append("Return one item per line, echoing its index. Respond with ONLY the JSON in the schema.\n\n")
         candidates.forEachIndexed { i, u -> append(i).append(": ").append(u.text.trim()).append('\n') }
     }
