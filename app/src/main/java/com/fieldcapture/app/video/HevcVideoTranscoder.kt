@@ -27,10 +27,15 @@ object HevcVideoTranscoder {
     private const val OUT_MIME = "video/hevc"
     private const val TIMEOUT_US = 10_000L
 
-    // The DAT mock streams ~24fps, so encoding more than this is wasted work. Decimating a
-    // high-fps phone clip to this target roughly halves the (software) transcode time.
+    // We re-sample to a CONSTANT frame rate with uniform presentation timestamps. This matters for
+    // playback alignment: the DAT mock plays the file's frames at a fixed rate, so if the output
+    // were variable-rate (or under-populated), one loop of the clip would span less wall-time than
+    // the audio, and notes spoken late in the walk-through would be captured against frames from the
+    // NEXT loop (wrong object). A true CFR output at TARGET_FPS makes streamed-pts == content-time,
+    // so a note's audio timestamp lands on the frame the tech was actually looking at. Keeping it
+    // modest also roughly halves the (software) transcode time vs the source rate.
     private const val TARGET_FPS = 24
-    private const val MIN_FRAME_GAP_US = 1_000_000L / TARGET_FPS
+    private const val FRAME_INTERVAL_US = 1_000_000L / TARGET_FPS
 
     data class Result(val ok: Boolean, val reason: String? = null)
 
@@ -59,15 +64,12 @@ object HevcVideoTranscoder {
             val inMime = inFormat.getString(MediaFormat.KEY_MIME)!!
             val width = inFormat.getInteger(MediaFormat.KEY_WIDTH)
             val height = inFormat.getInteger(MediaFormat.KEY_HEIGHT)
-            val frameRate = if (inFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
-                inFormat.getInteger(MediaFormat.KEY_FRAME_RATE)
-            } else 30
             extractor.selectTrack(videoTrack)
 
             val outFormat = MediaFormat.createVideoFormat(OUT_MIME, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-                setInteger(MediaFormat.KEY_BIT_RATE, (width.toLong() * height * frameRate / 8).toInt().coerceIn(2_000_000, 12_000_000))
-                setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+                setInteger(MediaFormat.KEY_BIT_RATE, (width.toLong() * height * TARGET_FPS / 8).toInt().coerceIn(2_000_000, 12_000_000))
+                setInteger(MediaFormat.KEY_FRAME_RATE, TARGET_FPS)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
             encoder = MediaCodec.createEncoderByType(OUT_MIME).apply {
@@ -98,7 +100,8 @@ object HevcVideoTranscoder {
             var decoderDone = false
             var encoderDone = false
             var frames = 0
-            var lastEncodedPtsUs = -1L
+            // Next uniform output slot (CFR). Each decoded frame fills every slot up to its pts.
+            var nextOutUs = 0L
 
             while (!encoderDone) {
                 // 1) Feed decoder from the extractor.
@@ -123,12 +126,16 @@ object HevcVideoTranscoder {
                     if (outIndex >= 0) {
                         val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         val pts = info.presentationTimeUs
-                        val keep = lastEncodedPtsUs < 0 || pts - lastEncodedPtsUs >= MIN_FRAME_GAP_US
-                        if (info.size > 0 && keep) {
+                        // CFR re-sample: emit THIS frame at every uniform slot up to its pts, so the
+                        // output has one frame per 1/TARGET_FPS with pts == content time. Frames that
+                        // don't reach the next slot are dropped; gaps longer than a slot repeat a frame.
+                        if (info.size > 0 && pts >= nextOutUs) {
                             val src = decoder.getOutputImage(outIndex)
                             if (src != null) {
-                                lastEncodedPtsUs = pts
-                                feedEncoderImage(encoder, src, pts) { drainEncoder(encoder!!, muxer!!, info, muxVideo, muxerStarted) }
+                                while (nextOutUs <= pts) {
+                                    feedEncoderImage(encoder, src, nextOutUs) { drainEncoder(encoder!!, muxer!!, info, muxVideo, muxerStarted) }
+                                    nextOutUs += FRAME_INTERVAL_US
+                                }
                             }
                         }
                         decoder.releaseOutputBuffer(outIndex, false)

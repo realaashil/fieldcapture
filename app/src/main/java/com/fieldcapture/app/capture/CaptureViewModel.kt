@@ -491,8 +491,10 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         const val SYNC_POLL_MS = 50L
         const val MAX_SYNC_WAIT_MS = 30_000L
 
-        // A note selects the frames within ±1s of when it was spoken; the gate picks the best of them.
-        const val CAPTURE_HALF_WINDOW_US = 1_000_000L
+        // A note selects the frames within ±0.4s of when it was spoken — tight enough that the frame
+        // shown (and extracted) is the object the tech was looking at, not a sharper neighbour the
+        // camera panned to just before/after. The gate still picks the best of this small set.
+        const val CAPTURE_HALF_WINDOW_US = 400_000L
         const val CAPTURE_HALF_WINDOW_MS = CAPTURE_HALF_WINDOW_US / 1_000L
     }
 }
