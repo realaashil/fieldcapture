@@ -41,26 +41,36 @@ Three findings from the DAT docs shape everything — see the one-page
 
 ## Architecture (one diagram)
 
-```
-     phone mic ──► SpeechRecognizer ──┐
-   audio track ──► Deepgram STT ──────┴─► CommandParser / WalkthroughPlanner ─────┐ (intent hint)
-                                          (+ Gemini narration classifier)          │
-                                                                                  ▼
- Mock Device Kit ──► DAT DeviceSession ──► Camera Stream ──────────────────► gate + select
- (bundled/picked video        │ (start/pause/          (±1.5s window →
-  → on-device H.265)          │  resume/stop +          QualityGate scores each →
-                             │  disconnect            BestFrameSelector → top-K)
-                             │  recovery)                      │
-                             │                                 │
-                             │        online ──► parallel:
-                             │                   ├─ GeminiExtractor (2.5 Flash) → fields + conf.
-                             │                   └─ GeminiDecisionFrameChooser (decision-1) → photo
-                             │                                 │
-                             │        offline / IOException ──► CaptureQueue (file-backed, durable)
-                             │                                  drains on reconnect ──────┐
-                             ▼                                                          ▼
-                      findings + Job JSON modal                        JobRecord + LineItemMapper
-                      (Compose UI + .json file)                        one JSON job record per walk
+```mermaid
+flowchart TD
+    subgraph Voice["Voice → timed notes"]
+        mic[Phone mic] --> sr[SpeechRecognizer]
+        track[Clip audio track] --> dg[Deepgram STT]
+        sr --> plan["CommandParser + WalkthroughPlanner<br/>(+ Gemini narration classifier)"]
+        dg --> plan
+    end
+
+    subgraph Camera["Camera → frames"]
+        mock["Mock Device Kit<br/>bundled / picked video → on-device H.265"] --> sess["DAT DeviceSession<br/>start / pause / resume / stop + recovery"]
+        sess --> stream[Camera stream]
+        stream --> buf["Ring buffer<br/>±1.5s, by timestamp"]
+    end
+
+    plan -->|note @ t| gate
+    buf --> gate["Quality gate + best-frame select<br/>top-K, flags below-bar"]
+
+    subgraph Convert["Convert → object"]
+        gate -->|online| dec["Gemini Decision 1<br/>picks the photo"]
+        gate -->|online| ext["Gemini 2.5 Flash<br/>fields + confidence"]
+        gate -->|offline / IOException| q["CaptureQueue<br/>file-backed, durable"]
+        q -. drains on reconnect .-> ext
+        dec --> find[Finding + photo]
+        ext --> find
+        find --> map[LineItemMapper]
+    end
+
+    map --> json[("JobRecord<br/>one JSON per walk")]
+    find --> ui["Findings + Job JSON<br/>Compose UI"]
 ```
 
 **Layering.** A thin **`:app`** module (Android / Compose / coroutines) wraps the DAT SDK and the
