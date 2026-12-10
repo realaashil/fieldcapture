@@ -7,7 +7,7 @@ package com.fieldcapture.app.capture
  */
 
 /** Where the DAT session/stream is in its lifecycle. */
-enum class SessionPhase { IDLE, STARTING, STARTED, STREAMING, STOPPED, DISCONNECTED }
+enum class SessionPhase { IDLE, STARTING, STARTED, STREAMING, PAUSED, STOPPED, DISCONNECTED }
 
 /** Mock-glasses state, mirrored for the status row. */
 data class DeviceUiState(
@@ -64,10 +64,10 @@ data class CaptureUiState(
     val jobJson: String = "",
     val busy: Boolean = false,
     val error: String? = null,
-    /** Honesty badge: which extractor produced the fields — "mock" (offline) or "gemini" (live VLM). */
-    val extractorLabel: String = "mock",
-    /** Connectivity simulation: when false, captures are queued instead of extracted. */
+    /** Effective connectivity: true when system network is up and manual offline mode is off. */
     val online: Boolean = true,
+    /** User-toggled offline simulation for demoing queue + reconnect drain on emulator. */
+    val manualOffline: Boolean = false,
     /** Captures recorded while offline and awaiting extraction — drained on reconnect. */
     val queuedCount: Int = 0,
     /** Whether phone-mic STT is available on this device (false on a bare emulator). */
@@ -84,4 +84,6 @@ data class CaptureUiState(
     val audioReplaying: Boolean = false,
     /** True while a picked video is being imported/transcoded before the walk-through starts. */
     val preparingVideo: Boolean = false,
+    /** True when streaming the phone's live camera through Mock Device Kit. */
+    val liveCamera: Boolean = false,
 )

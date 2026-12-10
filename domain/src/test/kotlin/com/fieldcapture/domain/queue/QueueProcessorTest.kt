@@ -26,12 +26,14 @@ class QueueProcessorTest {
         queue.enqueue("capture damage kitchen", "damage kitchen", listOf(byteArrayOf(2)))
         val processor = QueueProcessor(queue, CapturePipeline(extractor = MockExtractor.returning(obj)))
 
-        val results = processor.drain()
+        val delivered = mutableListOf<ByteArray?>()
+        val results = processor.drain { _, img -> delivered += img }
 
         assertEquals(2, results.size)
         assertEquals(0, queue.size())
         assertEquals("nameplate", results[0].capture.intent)
         assertTrue(results[0].capture.objects.isNotEmpty())
+        assertEquals(listOf(1.toByte(), 2.toByte()), delivered.map { it?.singleOrNull() })
     }
 
     @Test

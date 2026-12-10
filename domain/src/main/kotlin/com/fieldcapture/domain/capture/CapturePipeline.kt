@@ -10,6 +10,7 @@ import com.fieldcapture.domain.quality.GrayFrame
 import com.fieldcapture.domain.quality.QualityGate
 import com.fieldcapture.domain.voice.CommandParser
 import com.fieldcapture.domain.voice.VoiceCommand
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -126,24 +127,35 @@ class CapturePipeline(
         val indexDeferred = async { chooseEvidenceIndex(transcript, images) }
 
         val extraction = extractionDeferred.await()
+        val chosenIndex = indexDeferred.await()
+        // Put the chooser's primary frame first in persisted evidence so JSON JobRecord matches UI.
+        val orderedEvidence = if (chosenIndex in evidence.indices && chosenIndex != 0) {
+            listOf(evidence[chosenIndex]) + evidence.filterIndexed { i, _ -> i != chosenIndex }
+        } else {
+            evidence
+        }
         val capture = Capture(
             intent = intent,
             transcript = transcript,
             objects = extraction.objects,
-            evidence = evidence,
+            evidence = orderedEvidence,
             belowQualityBar = belowQualityBar,
             qualityNote = qualityNote,
         )
-        CaptureOutcome.Captured(capture, mapper.map(extraction.objects), indexDeferred.await())
+        CaptureOutcome.Captured(capture, mapper.map(extraction.objects), chosenIndex)
     }
 
     /** Ask the [FrameChooser] which kept frame to show; default to the first (best-quality) one. */
     private suspend fun chooseEvidenceIndex(transcript: String, images: List<ByteArray>): Int {
         val chooser = frameChooser
         if (chooser == null || images.size <= 1) return 0
-        return runCatching { chooser.choose(transcript, images) }
-            .getOrDefault(0)
-            .coerceIn(0, images.lastIndex)
+        return try {
+            chooser.choose(transcript, images).coerceIn(0, images.lastIndex)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            0
+        }
     }
 
     /** A short, generic hint passed to the VLM and stored on the capture. */

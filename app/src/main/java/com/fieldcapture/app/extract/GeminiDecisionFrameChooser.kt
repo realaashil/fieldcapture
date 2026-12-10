@@ -19,6 +19,7 @@ import android.util.Base64
 import com.fieldcapture.domain.capture.FrameChooser
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -44,7 +45,7 @@ class GeminiDecisionFrameChooser(
     override suspend fun choose(transcript: String?, images: List<ByteArray>): Int =
         withContext(Dispatchers.IO) {
             if (apiKey.isBlank() || images.size <= 1) return@withContext 0
-            runCatching {
+            try {
                 val http = Request.Builder()
                     .url("https://generativelanguage.googleapis.com/v1beta/decisions")
                     .addHeader("x-goog-api-key", apiKey)
@@ -55,7 +56,11 @@ class GeminiDecisionFrameChooser(
                     if (!resp.isSuccessful) throw IOException("Decisions ${resp.code}")
                     parseChosenIndex(raw, images.size)
                 }
-            }.getOrDefault(0).coerceIn(0, images.lastIndex)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                0
+            }.coerceIn(0, images.lastIndex)
         }
 
     // ---- request ----

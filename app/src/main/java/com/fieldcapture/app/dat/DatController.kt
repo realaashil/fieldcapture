@@ -12,6 +12,7 @@ package com.fieldcapture.app.dat
 // the entire pipeline runs on the emulator with no physical glasses.
 
 import android.app.Application
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
 import android.view.Surface
@@ -40,6 +41,7 @@ import com.meta.wearable.dat.mockdevice.MockDeviceKit
 import com.meta.wearable.dat.mockdevice.api.GlassesModel
 import com.meta.wearable.dat.mockdevice.api.MockDeviceKitConfig
 import com.meta.wearable.dat.mockdevice.api.MockGlasses
+import com.meta.wearable.dat.mockdevice.api.camera.CameraFacing
 import com.meta.wearable.dat.mockdevice.api.speech.MockSpeechSource
 import com.meta.wearable.dat.speech.Speech
 import com.meta.wearable.dat.speech.SpeechConfiguration
@@ -71,10 +73,8 @@ class DatController(
         private const val ASSET = "walkthrough.mp4"
         private const val FRAME_RATE = 24
         // A sliding window of recent frames, kept large enough that a time-stamped note can select
-        // the frames around the moment it was spoken (±~1s) rather than whatever is live when it is
-        // delivered. ~80 frames ≈ 3s at the mock's streamed rate — comfortably covers a ±1s note
-        // window even once the stream has advanced a little past it.
-        private const val BUFFER_CAPACITY = 80
+        // ±1.5s around when it was spoken (3s total span) with comfortable headroom at 24fps.
+        private const val BUFFER_CAPACITY = 144
         private const val REGISTRATION_TIMEOUT_MS = 4_000L
     }
 
@@ -113,10 +113,19 @@ class DatController(
     private val _transcriptions = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val transcriptions: SharedFlow<String> = _transcriptions.asSharedFlow()
 
+    // Emits once per stream pass when the mock video reaches its duration or wraps back to frame 0,
+    // so the app can stop cleanly instead of looping the video forever.
+    private val _videoEnded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val videoEnded: SharedFlow<Unit> = _videoEnded.asSharedFlow()
+
     // Terminal-session handling: distinguishes a user stop from an external disconnect.
     @Volatile private var userStopping = false
+    @Volatile private var stopStatusLine = "Session stopped"
     private val recovering = AtomicBoolean(false)
     @Volatile private var hasFirstFrame = false
+    @Volatile private var clipDurationUs = 0L
+    @Volatile private var maxPtsUs = -1L
+    @Volatile private var clipEndSignaled = false
 
     // Preview decode mirrors the sample: lazily bound to the SurfaceView surface.
     private val decoderLock = Any()
@@ -132,20 +141,26 @@ class DatController(
     private val frameBuffer = ArrayDeque<RawFrame>()
     private var frameCounter = 0L
 
-    // The clip feeding the mock camera. Null → the bundled sample; set by setWalkthroughVideo
-    // when the user picks their own video.
+    // Feed mode: either a recorded walk-through clip (bundled or user-picked) or the phone's live camera.
+    private sealed interface FeedSource {
+        data object Video : FeedSource
+        data class Camera(val facing: CameraFacing) : FeedSource
+    }
+
+    @Volatile private var feedSource: FeedSource = FeedSource.Video
     @Volatile private var pickedVideo: File? = null
-    private val videoUri: Uri get() = Uri.fromFile(currentVideoFile())
     private fun currentVideoFile(): File = pickedVideo ?: copyAssetToFiles()
 
     /** Swap in a user-picked walk-through clip (already written to app storage). */
     fun setWalkthroughVideo(file: File) {
         pickedVideo = file
+        feedSource = FeedSource.Video
     }
 
     // ---- public API (called by CaptureViewModel on the main thread) ----
 
     fun runDemo() {
+        feedSource = FeedSource.Video
         scope.launch {
             try {
                 ensureInitialized()
@@ -153,6 +168,20 @@ class DatController(
                 startSessionInternal()
             } catch (e: Exception) {
                 fail("Demo bring-up failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Stream the phone's live camera through the DAT mock glasses session. */
+    fun startLiveCamera(facing: CameraFacing = CameraFacing.BACK) {
+        feedSource = FeedSource.Camera(facing)
+        scope.launch {
+            try {
+                ensureInitialized()
+                bringUpDevice()
+                startSessionInternal()
+            } catch (e: Exception) {
+                fail("Live camera bring-up failed: ${e.message}")
             }
         }
     }
@@ -169,11 +198,26 @@ class DatController(
         }
     }
 
-    fun endSession() {
+    fun pauseSession() {
+        if (session == null) return
+        _status.update { it.copy(statusLine = "Pausing session…") }
+        session?.pause()
+    }
+
+    fun resumeSession() {
+        if (session == null) return
+        _status.update { it.copy(statusLine = "Resuming session…") }
+        session?.resume()
+    }
+
+    fun endSession(statusLine: String = "Session stopped") {
         userStopping = true
+        stopStatusLine = statusLine
         clearStream()
         _status.update { it.copy(statusLine = "Stopping session…") }
-        session?.stop()
+        val active = session
+        session = null
+        active?.stop()
     }
 
     fun setSurface(surface: Surface?) {
@@ -218,6 +262,12 @@ class DatController(
     /** Presentation time (µs) of the most recent buffered frame, for aligning audio commands to video. */
     fun latestFrameTimeUs(): Long = synchronized(bufferLock) { frameBuffer.lastOrNull()?.timeUs ?: -1L }
 
+    /** Duration of the active walk-through clip in milliseconds, or 0 if unknown. */
+    fun clipDurationMs(): Long = clipDurationUs / 1_000L
+
+    /** True once the current stream pass has reached the end of the clip. */
+    fun hasClipEnded(): Boolean = clipEndSignaled
+
     // ---- bring-up ----
 
     private fun ensureInitialized() {
@@ -242,7 +292,7 @@ class DatController(
             it.copy(device = it.device.copy(mockEnabled = true), statusLine = "Pairing Ray-Ban Meta…")
         }
 
-        val device = mockDeviceKit.pairGlasses(GlassesModel.RAYBAN_META).getOrNull()
+        val device = mockDevice ?: mockDeviceKit.pairGlasses(GlassesModel.RAYBAN_META).getOrNull()
             ?: throw IllegalStateException("pairGlasses returned no device")
         mockDevice = device
         _status.update {
@@ -254,15 +304,35 @@ class DatController(
             it.copy(device = it.device.copy(poweredOn = true), statusLine = "Donning (required to stream)…")
         }
         device.don() // dons AND unfolds
-        _status.update {
-            it.copy(
-                device = it.device.copy(donned = true, unfolded = true),
-                statusLine = "Setting walk-through video feed…",
-            )
-        }
-        device.services.camera.setCameraFeed(videoUri)
+        applyCameraFeed(device)
 
         awaitRegistered()
+    }
+
+    private fun applyCameraFeed(device: MockGlasses) {
+        when (val source = feedSource) {
+            is FeedSource.Video -> {
+                val clip = currentVideoFile()
+                clipDurationUs = readClipDurationUs(clip)
+                _status.update {
+                    it.copy(
+                        device = it.device.copy(donned = true, unfolded = true),
+                        statusLine = "Setting walk-through video feed…",
+                    )
+                }
+                device.services.camera.setCameraFeed(Uri.fromFile(clip))
+            }
+            is FeedSource.Camera -> {
+                clipDurationUs = 0L
+                _status.update {
+                    it.copy(
+                        device = it.device.copy(donned = true, unfolded = true),
+                        statusLine = "Opening live camera feed…",
+                    )
+                }
+                device.services.camera.setCameraFeed(source.facing)
+            }
+        }
     }
 
     private suspend fun awaitRegistered() {
@@ -322,14 +392,19 @@ class DatController(
             DeviceSessionState.STARTING ->
                 _status.update { it.copy(session = SessionPhase.STARTING) }
             DeviceSessionState.STARTED -> {
-                _status.update { it.copy(session = SessionPhase.STARTED, statusLine = "Session started — opening camera…") }
+                val nextPhase = if (hasFirstFrame) SessionPhase.STREAMING else SessionPhase.STARTED
+                val line = if (hasFirstFrame) "Streaming walk-through…" else "Session started — opening camera…"
+                _status.update { it.copy(session = nextPhase, statusLine = line) }
                 beginStream(session)
                 beginSpeech(session)
             }
+            DeviceSessionState.PAUSED ->
+                _status.update { it.copy(session = SessionPhase.PAUSED, statusLine = "Session paused") }
             DeviceSessionState.STOPPED -> {
                 if (userStopping) {
                     cleanupSession()
-                    _status.update { it.copy(session = SessionPhase.STOPPED, statusLine = "Session stopped") }
+                    this.session = null
+                    _status.update { it.copy(session = SessionPhase.STOPPED, statusLine = stopStatusLine) }
                 } else {
                     triggerRecovery("Session ended unexpectedly — reconnecting…")
                 }
@@ -361,6 +436,8 @@ class DatController(
 
     private fun setupStreamListeners(stream: Stream) {
         hasFirstFrame = false
+        maxPtsUs = -1L
+        clipEndSignaled = false
         videoJob?.cancel()
         videoJob = scope.launch(frameDispatcher) {
             stream.videoStream.collect { handleVideoFrame(it) }
@@ -432,6 +509,26 @@ class DatController(
         buffer.position(pos)
         csdCollector.offer(bytes)
 
+        if (!frame.isCodecConfig) {
+            if (!hasFirstFrame) {
+                hasFirstFrame = true
+                val label = if (feedSource is FeedSource.Camera) "Streaming live camera…" else "Streaming walk-through…"
+                _status.update { it.copy(session = SessionPhase.STREAMING, statusLine = label) }
+            }
+            if (feedSource is FeedSource.Video) {
+                val duration = clipDurationUs
+                val wrapped = maxPtsUs > 1_000_000L && pts + 500_000L < maxPtsUs
+                val reachedEnd = duration > 0L && pts >= duration
+                if (pts > maxPtsUs) maxPtsUs = pts
+                if (!clipEndSignaled && (wrapped || reachedEnd)) {
+                    clipEndSignaled = true
+                    _videoEnded.tryEmit(Unit)
+                    return
+                }
+                if (clipEndSignaled) return
+            }
+        }
+
         // Preview: render to the SurfaceView surface (lazily, once the surface is attached).
         synchronized(decoderLock) {
             val surface = previewSurface
@@ -451,11 +548,6 @@ class DatController(
             lumaDecoder = luma
         }
         luma.decodeFrame(bytes, width, height, pts)
-
-        if (!frame.isCodecConfig && !hasFirstFrame) {
-            hasFirstFrame = true
-            _status.update { it.copy(session = SessionPhase.STREAMING, statusLine = "Streaming walk-through…") }
-        }
     }
 
     private fun onGrayFrame(gray: GrayFrame, jpeg: ByteArray, timeUs: Long) {
@@ -483,7 +575,7 @@ class DatController(
                 if (device != null) {
                     runCatching { device.powerOn() }
                     runCatching { device.don() }
-                    runCatching { device.services.camera.setCameraFeed(videoUri) }
+                    runCatching { applyCameraFeed(device) }
                     _status.update {
                         it.copy(device = it.device.copy(poweredOn = true, donned = true, unfolded = true))
                     }
@@ -516,6 +608,9 @@ class DatController(
         lumaDecoder?.stop(); lumaDecoder = null
         csdCollector.reset()
         hasFirstFrame = false
+        maxPtsUs = -1L
+        clipEndSignaled = false
+        synchronized(bufferLock) { frameBuffer.clear() }
         runCatching { camera?.close() }
         camera = null
         stream = null
@@ -537,6 +632,16 @@ class DatController(
         runCatching { session?.stop() }
         session = null
     }
+
+    private fun readClipDurationUs(file: File): Long = runCatching {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1_000L
+        } finally {
+            retriever.release()
+        }
+    }.getOrDefault(0L)
 
     private fun copyAssetToFiles(): File {
         val out = File(app.filesDir, ASSET)

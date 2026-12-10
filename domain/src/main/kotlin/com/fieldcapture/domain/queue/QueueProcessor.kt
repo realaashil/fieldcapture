@@ -15,7 +15,7 @@ class QueueProcessor(
     private val pipeline: CapturePipeline,
 ) {
     /** Process queued captures oldest-first until one fails. Returns the ones that succeeded. */
-    suspend fun drain(onEach: (CaptureOutcome.Captured) -> Unit = {}): List<CaptureOutcome.Captured> {
+    suspend fun drain(onEach: (CaptureOutcome.Captured, ByteArray?) -> Unit = { _, _ -> }): List<CaptureOutcome.Captured> {
         val done = mutableListOf<CaptureOutcome.Captured>()
         for (p in queue.pending()) {
             val images = queue.frames(p)
@@ -29,7 +29,8 @@ class QueueProcessor(
             }
             queue.remove(p.id)
             done += captured
-            onEach(captured)
+            val primaryImage = images.getOrNull(captured.evidenceImageIndex) ?: images.firstOrNull()
+            onEach(captured, primaryImage)
         }
         return done
     }

@@ -1,6 +1,10 @@
 package com.fieldcapture.app.capture
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.SystemClock
 import android.view.Surface
@@ -10,10 +14,10 @@ import com.fieldcapture.app.BuildConfig
 import com.fieldcapture.app.dat.DatController
 import com.fieldcapture.app.extract.GeminiDecisionFrameChooser
 import com.fieldcapture.app.extract.GeminiExtractor
+import com.fieldcapture.app.video.HevcVideoTranscoder
 import com.fieldcapture.app.voice.AudioTrackExtractor
 import com.fieldcapture.app.voice.DeepgramClient
 import com.fieldcapture.app.voice.GeminiNarrationClassifier
-import com.fieldcapture.app.video.HevcVideoTranscoder
 import com.fieldcapture.app.voice.VoiceInput
 import com.fieldcapture.domain.capture.CaptureOutcome
 import com.fieldcapture.domain.capture.CapturePipeline
@@ -28,9 +32,13 @@ import com.fieldcapture.domain.queue.FileCaptureQueue
 import com.fieldcapture.domain.queue.QueueProcessor
 import com.fieldcapture.domain.voice.WalkthroughPlanner
 import java.io.File
+import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,7 +56,7 @@ import kotlinx.coroutines.withContext
  */
 class CaptureViewModel(application: Application) : AndroidViewModel(application) {
 
-    protected val _uiState = MutableStateFlow(CaptureUiState(extractorLabel = "gemini"))
+    protected val _uiState = MutableStateFlow(CaptureUiState())
     val uiState: StateFlow<CaptureUiState> = _uiState.asStateFlow()
 
     private val controller = DatController(application, viewModelScope)
@@ -69,8 +77,9 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     // Durable offline queue: captures taken while "offline" are persisted here (frames + evidence)
     // and extracted on reconnect, so nothing is lost across a signal drop or a process restart.
     private val queue = FileCaptureQueue(File(application.filesDir, "capture-queue"))
+    private val jobsDir = File(application.filesDir, "jobs").apply { mkdirs() }
 
-    // Phone-mic STT for the three hands-free commands (falls back to typed/tapped commands where
+    // Phone-mic STT for the three hands-free commands (falls back to audio-track replay where
     // no recognizer exists, e.g. a bare emulator).
     private val voiceInput = VoiceInput(application)
 
@@ -85,6 +94,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     // True while a walk-through replay is driving captures by timestamp; suppresses the live-mic
     // collector so a note isn't captured twice (once drifting-live, once at its true moment).
     @Volatile private var replayActive = false
+    private var replayJob: Job? = null
+
+    // Real system network connectivity + manual demo override.
+    @Volatile private var systemOnline = true
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     // Decides which lines of natural narration ("this sink needs cleaning") are worth a capture,
     // so a plainly-spoken walk-through works without the rigid "capture …" grammar. Same Gemini
@@ -95,17 +110,21 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     )
 
     // The accumulating job record across captures — the app's primary deliverable.
-    private val jobId = "job-${System.currentTimeMillis()}"
-    private val createdAt = Instant.now().toString()
+    private var jobId = "job-${System.currentTimeMillis()}"
+    private var createdAt = Instant.now().toString()
     private val captures = mutableListOf<Capture>()
     private val lineItems = mutableListOf<LineItem>()
 
     init {
+        systemOnline = queryNetworkOnline(application)
+        registerNetworkObserver(application)
+
         // Surface any captures left queued from a previous run (process-death durability) and,
         // if we're online, drain that backlog now — a relaunch with connectivity back uploads
         // everything that was captured offline, without re-capturing.
         _uiState.update {
             it.copy(
+                online = systemOnline && !it.manualOffline,
                 queuedCount = queue.size(),
                 voiceAvailable = voiceInput.available,
                 deepgramAvailable = deepgram.available,
@@ -137,6 +156,16 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+
+        // Stop automatically when the mock camera clip completes one pass (unless a capture/replay
+        // is still finishing, which stops the stream immediately after snapshotting).
+        viewModelScope.launch {
+            controller.videoEnded.collect {
+                if (!replayActive && !_uiState.value.transcribing && !_uiState.value.busy) {
+                    controller.endSession("Walk-through complete — ${captures.size} capture(s).")
+                }
+            }
+        }
     }
 
     /**
@@ -146,10 +175,25 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
      * the clip reaches the first spoken moment and the captures land on the frames the tech framed.
      */
     fun runDemo() {
+        val phase = _uiState.value.session
+        if (phase == SessionPhase.IDLE || phase == SessionPhase.STOPPED) {
+            resetFindings()
+        }
+        _uiState.update { it.copy(liveCamera = false) }
         controller.runDemo()
         if (deepgram.available && !_uiState.value.transcribing && !_uiState.value.audioReplaying) {
             captureFromWalkthroughAudio()
         }
+    }
+
+    /** Stream the phone's live camera through the DAT mock glasses (with voice/tap capture). */
+    fun startLiveCamera() {
+        val phase = _uiState.value.session
+        if (phase == SessionPhase.IDLE || phase == SessionPhase.STOPPED) {
+            resetFindings()
+        }
+        _uiState.update { it.copy(liveCamera = true, retakeHint = null) }
+        controller.startLiveCamera()
     }
 
     /**
@@ -194,16 +238,41 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     /** Clear the previous walk-through's findings so a new pick starts fresh. */
     private fun resetFindings() {
+        replayJob?.cancel()
+        replayJob = null
+        replayActive = false
+        jobId = "job-${System.currentTimeMillis()}"
+        createdAt = Instant.now().toString()
         captures.clear()
         lineItems.clear()
-        _uiState.update { it.copy(captures = emptyList(), jobJson = "", retakeHint = null) }
+        _uiState.update {
+            it.copy(
+                captures = emptyList(),
+                jobJson = "",
+                retakeHint = null,
+                transcribing = false,
+                audioReplaying = false,
+            )
+        }
     }
 
     /** Create + start a DAT session against the paired mock device. */
     fun startSession() = controller.startSession()
 
+    /** Pause the active DAT session. */
+    fun pauseSession() = controller.pauseSession()
+
+    /** Resume a paused DAT session. */
+    fun resumeSession() = controller.resumeSession()
+
     /** Stop the session and release the stream. */
-    fun endSession() = controller.endSession()
+    fun endSession() {
+        replayJob?.cancel()
+        replayJob = null
+        replayActive = false
+        _uiState.update { it.copy(transcribing = false, audioReplaying = false, liveCamera = false) }
+        controller.endSession()
+    }
 
     /** Live-preview surface from the UI's SurfaceView (null on destroy). */
     fun setSurface(surface: Surface?) = controller.setSurface(surface)
@@ -253,30 +322,54 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(retakeHint = selected.reason) }
 
             is SelectResult.Ready -> {
-                if (!_uiState.value.online) {
-                    queue.enqueue(
-                        selected.transcript, selected.intent, selected.images, selected.evidence,
-                        selected.belowQualityBar, selected.qualityNote,
-                    )
-                    _uiState.update { it.copy(retakeHint = null, queuedCount = queue.size()) }
-                    return
-                }
-                val captured = try {
-                    pipeline.finish(
-                        selected.intent, selected.transcript, selected.images, selected.evidence,
-                        selected.belowQualityBar, selected.qualityNote,
-                    )
-                } catch (e: Exception) {
-                    _uiState.update { it.copy(error = "Extraction failed: ${e.message}") }
-                    return
-                }
-                // Show the frame the decision model chose as the best view of the named object,
-                // not simply the sharpest (which can be a neighbour the camera panned to).
-                val evidenceImage = selected.images.getOrNull(captured.evidenceImageIndex)
-                    ?: selected.images.firstOrNull()
-                addCaptured(captured, evidenceImage)
+                val resolved = extractSelected(selected) ?: return
+                addCaptured(resolved.first, resolved.second)
                 _uiState.update { it.copy(retakeHint = null) }
             }
+        }
+    }
+
+    /**
+     * Run the cloud extraction half for an already-selected [SelectResult.Ready], returning the
+     * finished capture + primary photo bytes, or null if queued offline / failed.
+     */
+    private suspend fun extractSelected(selected: SelectResult.Ready): Pair<CaptureOutcome.Captured, ByteArray?>? {
+        if (!_uiState.value.online) {
+            enqueueReady(selected)
+            return null
+        }
+        val captured = try {
+            pipeline.finish(
+                selected.intent, selected.transcript, selected.images, selected.evidence,
+                selected.belowQualityBar, selected.qualityNote,
+            )
+        } catch (e: IOException) {
+            // Real network drop mid-capture: preserve in the durable queue instead of losing it.
+            enqueueReady(selected, status = "Offline — queued capture (${queue.size() + 1})")
+            return null
+        } catch (e: Exception) {
+            _uiState.update { it.copy(error = "Extraction failed: ${e.message}") }
+            return null
+        }
+        // Show the frame the decision model chose as the best view of the named object,
+        // not simply the sharpest (which can be a neighbour the camera panned to).
+        val evidenceImage = selected.images.getOrNull(captured.evidenceImageIndex)
+            ?: selected.images.firstOrNull()
+        return captured to evidenceImage
+    }
+
+    private fun enqueueReady(selected: SelectResult.Ready, status: String? = null) {
+        queue.enqueue(
+            selected.transcript, selected.intent, selected.images, selected.evidence,
+            selected.belowQualityBar, selected.qualityNote,
+        )
+        val count = queue.size()
+        _uiState.update {
+            it.copy(
+                retakeHint = null,
+                queuedCount = count,
+                statusLine = status ?: "Queued offline ($count waiting)",
+            )
         }
     }
 
@@ -302,7 +395,8 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(transcribing = true, retakeHint = null, statusLine = "Transcribing walk-through audio (Deepgram)…")
         }
-        viewModelScope.launch {
+        replayJob?.cancel()
+        replayJob = viewModelScope.launch {
             val plan = try {
                 val m4a = withContext(Dispatchers.IO) {
                     AudioTrackExtractor.extractM4a(controller.walkthroughFile(), getApplication<Application>().cacheDir)
@@ -311,7 +405,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             transcribing = false,
-                            error = "The walk-through clip has no audio track — load a narrated clip, or use the mic / quick-command chips.",
+                            error = "This clip has no audio track — use a narrated clip or live mic.",
                         )
                     }
                     return@launch
@@ -344,29 +438,83 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             }
 
             _uiState.update {
-                it.copy(transcribing = false, audioReplaying = true, statusLine = "Heard ${plan.size} transcription(s) — replaying through DAT Speech…")
+                it.copy(transcribing = false, audioReplaying = true, statusLine = "Heard ${plan.size} observation(s) — watching stream…")
             }
             replayActive = true
             try {
                 awaitStreaming() // bring-up may still be finishing; the pts clock starts with the stream
-                for ((i, tc) in plan.withIndex()) {
-                    // Wait until the far edge of the note's window has streamed, so the frames around
-                    // the spoken moment are all in the buffer, then select them by timestamp.
-                    awaitVideoTime(tc.atMs + CAPTURE_HALF_WINDOW_MS)
-                    _uiState.update { it.copy(busy = true, statusLine = "Capturing ${i + 1}/${plan.size}: ${tc.transcript}") }
-                    // Deliver the note through the real DAT Speech session (the glasses ASR surface);
-                    // the capture itself is keyed to the note's own timestamp, not the live frame.
-                    controller.injectTranscription(tc.transcript)
-                    try {
-                        runCaptureAt(tc.transcript, tc.atMs)
-                    } finally {
-                        _uiState.update { it.copy(busy = false) }
+                coroutineScope {
+                    val slots = arrayOfNulls<Pair<CaptureOutcome.Captured, ByteArray?>?>(plan.size)
+                    val slotDone = BooleanArray(plan.size)
+                    var nextToPublish = 0
+                    val jobs = mutableListOf<Job>()
+
+                    fun publishReady() {
+                        while (nextToPublish < slotDone.size && slotDone[nextToPublish]) {
+                            slots[nextToPublish]?.let { (captured, img) ->
+                                addCaptured(captured, img)
+                                _uiState.update { it.copy(retakeHint = null) }
+                            }
+                            nextToPublish++
+                        }
+                    }
+
+                    for ((i, tc) in plan.withIndex()) {
+                        val phase = _uiState.value.session
+                        if (phase == SessionPhase.STOPPED || phase == SessionPhase.IDLE) break
+                        // Wait until the far edge of the note's window has streamed, then snapshot
+                        // immediately without blocking the video clock on Gemini extraction.
+                        if (!awaitVideoTime(tc.atMs + CAPTURE_HALF_WINDOW_MS)) break
+                        _uiState.update { it.copy(statusLine = "Capturing ${i + 1}/${plan.size}: ${tc.transcript}") }
+                        controller.injectTranscription(tc.transcript)
+
+                        val frames = controller.snapshotFramesAround(tc.atMs * 1_000L, CAPTURE_HALF_WINDOW_US)
+                        when (val selected = withContext(Dispatchers.Default) { pipeline.gateAndSelect(tc.transcript, frames) }) {
+                            is SelectResult.Retake -> {
+                                _uiState.update { it.copy(retakeHint = selected.reason) }
+                                slotDone[i] = true
+                                publishReady()
+                            }
+                            is SelectResult.Ready -> {
+                                jobs += launch {
+                                    slots[i] = extractSelected(selected)
+                                    slotDone[i] = true
+                                    publishReady()
+                                }
+                            }
+                        }
+                    }
+
+                    // All spoken moments have been snapshotted (or the clip ended): stop the mock
+                    // stream immediately so it doesn't loop back to the start, then show processing
+                    // while any remaining cloud extractions finish.
+                    replayActive = false
+                    val phaseBeforeStop = _uiState.value.session
+                    if (phaseBeforeStop != SessionPhase.STOPPED && phaseBeforeStop != SessionPhase.IDLE && !_uiState.value.listening) {
+                        controller.endSession("Processing findings…")
+                    }
+                    val remaining = jobs.any { it.isActive }
+                    _uiState.update {
+                        it.copy(
+                            audioReplaying = false,
+                            busy = remaining,
+                            statusLine = if (remaining) "Processing findings…" else it.statusLine,
+                        )
+                    }
+
+                    jobs.joinAll()
+                    publishReady()
+
+                    _uiState.update {
+                        it.copy(
+                            busy = false,
+                            statusLine = "Walk-through complete — ${captures.size} capture(s).",
+                        )
                     }
                 }
-                _uiState.update { it.copy(statusLine = "Walk-through audio complete — ${captures.size} capture(s).") }
             } finally {
                 replayActive = false
-                _uiState.update { it.copy(audioReplaying = false) }
+                _uiState.update { it.copy(audioReplaying = false, busy = false) }
             }
         }
     }
@@ -374,25 +522,38 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     /** Wait (bounded) until the camera stream is live, so the pts clock and Speech session are ready. */
     private suspend fun awaitStreaming(timeoutMs: Long = 20_000L) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (_uiState.value.session != SessionPhase.STREAMING && SystemClock.elapsedRealtime() < deadline) {
+        while (_uiState.value.session != SessionPhase.STREAMING &&
+            _uiState.value.session != SessionPhase.STOPPED &&
+            SystemClock.elapsedRealtime() < deadline
+        ) {
             delay(SYNC_POLL_MS)
         }
     }
 
     /**
-     * Wait until the streamed video's own presentation clock reaches [atMs] (bounded), so a capture
-     * lands on the frame that was on screen when the words were spoken — keyed to the clip's
-     * timeline, not drifting with transcription/network latency. If the clip has already passed that
-     * moment (replay started late), fire immediately; never block longer than [MAX_SYNC_WAIT_MS].
+     * Wait until the streamed video's own presentation clock reaches [atMs] (bounded), pausing
+     * when the DAT session is paused and returning immediately if the clip ends or stopping if
+     * the user stops the session.
      */
-    private suspend fun awaitVideoTime(atMs: Long) {
-        val targetUs = atMs * 1_000L
-        val deadline = SystemClock.elapsedRealtime() + MAX_SYNC_WAIT_MS
-        while (SystemClock.elapsedRealtime() < deadline) {
+    private suspend fun awaitVideoTime(atMs: Long): Boolean {
+        val clipMs = controller.clipDurationMs()
+        val clampedMs = if (clipMs > 0L) minOf(atMs, clipMs) else atMs
+        val targetUs = clampedMs * 1_000L
+        var waitedMs = 0L
+        while (waitedMs < MAX_SYNC_WAIT_MS) {
+            val phase = _uiState.value.session
+            if (phase == SessionPhase.STOPPED || phase == SessionPhase.IDLE) return false
+            if (controller.hasClipEnded()) return true
+            if (phase == SessionPhase.PAUSED) {
+                delay(SYNC_POLL_MS)
+                continue
+            }
             val pts = controller.latestFrameTimeUs()
-            if (pts < 0 || pts >= targetUs) return
+            if (pts >= targetUs) return true
             delay(SYNC_POLL_MS)
+            waitedMs += SYNC_POLL_MS
         }
+        return true
     }
 
     /** Start phone-mic STT; the recognized transcript is parsed + captured just like a typed one. */
@@ -425,10 +586,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(listening = false, partialTranscript = null) }
     }
 
-    /** Toggle simulated connectivity. Going back online drains the offline queue. */
+    /** Toggle simulated offline mode (for demoing offline queue + drain). Going online drains the queue. */
     fun setOnline(online: Boolean) {
-        _uiState.update { it.copy(online = online) }
-        if (online) drainQueue()
+        val manualOffline = !online
+        val effective = systemOnline && !manualOffline
+        _uiState.update { it.copy(manualOffline = manualOffline, online = effective) }
+        if (effective) drainQueue()
     }
 
     /** Extract every queued capture (oldest first) and fold it into the job record. */
@@ -437,7 +600,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(busy = true, statusLine = "Draining ${queue.size()} queued capture(s)…") }
         viewModelScope.launch {
             val processed = try {
-                QueueProcessor(queue, pipeline).drain { captured -> addCaptured(captured) }
+                QueueProcessor(queue, pipeline).drain { captured, image -> addCaptured(captured, image) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(busy = false, error = "Queue drain failed: ${e.message}", queuedCount = queue.size()) }
                 return@launch
@@ -452,10 +615,12 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Fold one finished capture into the accumulating job record + UI. */
+    /** Fold one finished capture into the accumulating job record + UI, and persist JSON to disk. */
     private fun addCaptured(outcome: CaptureOutcome.Captured, image: ByteArray? = null) {
         captures += outcome.capture
         lineItems += outcome.lineItems
+        val json = encodeJob()
+        persistJobJson(json)
         val card = CaptureCardUi(
             intent = outcome.capture.intent ?: outcome.capture.transcript ?: "capture",
             objects = outcome.capture.objects.map { it.toUi() },
@@ -465,7 +630,43 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
             qualityNote = outcome.capture.qualityNote,
             image = image,
         )
-        _uiState.update { it.copy(captures = it.captures + card, jobJson = encodeJob()) }
+        _uiState.update { it.copy(captures = it.captures + card, jobJson = json) }
+    }
+
+    private fun persistJobJson(json: String) {
+        runCatching {
+            val tmp = File(jobsDir, "$jobId.json.tmp")
+            tmp.writeText(json + "\n")
+            tmp.renameTo(File(jobsDir, "$jobId.json"))
+        }
+    }
+
+    private fun queryNetworkOnline(context: Context): Boolean =
+        runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+
+    private fun registerNetworkObserver(context: Context) {
+        runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+            connectivityManager = cm
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = updateSystemOnline(true)
+                override fun onLost(network: Network) = updateSystemOnline(queryNetworkOnline(context))
+            }
+            networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        }
+    }
+
+    private fun updateSystemOnline(isUp: Boolean) {
+        systemOnline = isUp
+        val effective = isUp && !_uiState.value.manualOffline
+        _uiState.update { it.copy(online = effective) }
+        if (effective && queue.size() > 0) drainQueue()
     }
 
     private fun encodeJob(): String =
@@ -491,6 +692,7 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
         voiceInput.stop()
         controller.dispose()
     }

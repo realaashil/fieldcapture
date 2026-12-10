@@ -2,6 +2,7 @@ package com.fieldcapture.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,11 +18,16 @@ import com.fieldcapture.app.ui.FieldCaptureTheme
 
 class MainActivity : ComponentActivity() {
 
-    // Mic permission for phone-mic STT; the voice button no-ops gracefully until it's granted.
-    private val micPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // Mic + Bluetooth permissions for voice STT and DAT device discovery.
+    private val runtimePermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     private var vmRef: CaptureViewModel? = null
+
+    private val cameraPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) vmRef?.startLiveCamera()
+        }
 
     // Video picker (single-tap photo picker, videos only); the ViewModel imports + runs it.
     private val pickVideo =
@@ -31,11 +37,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED
+            ) add(Manifest.permission.BLUETOOTH_CONNECT)
         }
+        if (needed.isNotEmpty()) runtimePermissions.launch(needed.toTypedArray())
         setContent {
             FieldCaptureTheme {
                 val vm: CaptureViewModel = viewModel()
@@ -52,8 +63,17 @@ class MainActivity : ComponentActivity() {
                                 ),
                             )
                         },
-                        // "Try sample" streams the bundled HEVC walk-through (no pick/transcode).
-                        onUseCamera = vm::runDemo,
+                        onUseCamera = {
+                            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                                == PackageManager.PERMISSION_GRANTED
+                            ) {
+                                vm.startLiveCamera()
+                            } else {
+                                cameraPermission.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        onPauseSession = vm::pauseSession,
+                        onResumeSession = vm::resumeSession,
                         onEndSession = vm::endSession,
                         onSimulateDisconnect = vm::simulateDisconnect,
                         onCapture = vm::capture,

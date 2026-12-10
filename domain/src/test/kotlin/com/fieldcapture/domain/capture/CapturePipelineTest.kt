@@ -119,6 +119,28 @@ class CapturePipelineTest {
         val captured = pipeline.run("capture nameplate", frames(sharp(), n = 4)) as CaptureOutcome.Captured
 
         assertEquals(2, captured.evidenceImageIndex, "the chooser's pick should drive which photo is shown")
+        assertEquals(
+            captured.capture.evidence.first().frameId,
+            frames(sharp(), n = 4).let { BestFrameSelector().select(it.map { f -> FrameCandidate(f, f.timeUs, com.fieldcapture.domain.quality.QualityGate().assess(f.gray)) }).chosen[2].item.id },
+            "persisted JobRecord evidence should lead with the chooser's primary frame",
+        )
+    }
+
+    @Test
+    fun `a throwing frame chooser falls back to the first frame without failing extraction`() = runTest {
+        val failingChooser = object : FrameChooser {
+            override suspend fun choose(transcript: String?, images: List<ByteArray>): Int =
+                error("decisions API unreachable")
+        }
+        val pipeline = CapturePipeline(
+            extractor = MockExtractor.returning(waterDrywall),
+            frameChooser = failingChooser,
+        )
+
+        val captured = pipeline.run("capture nameplate", frames(sharp(), n = 4)) as CaptureOutcome.Captured
+
+        assertEquals(0, captured.evidenceImageIndex)
+        assertEquals(1, captured.capture.objects.size)
     }
 
     @Test
