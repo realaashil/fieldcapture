@@ -38,10 +38,17 @@ class LineItemMapper {
             }
             equipment?.let { add(it, 1.0, "object: ${obj.name.value}") }
 
-            // Surface/demolition only when the object actually carries a surface or
-            // damage context — avoids false positives on pure equipment captures.
-            val surfaceLike = obj.has(FieldKeys.SURFACE) || condition.isNotBlank()
-            val rr = if (!surfaceLike) null else when {
+            val water = WATER_WORDS.any { it in condition }
+            val mold = "mold" in condition || "mildew" in condition
+            val cleaning = CLEAN_WORDS.any { it in condition }
+            // Demolition/replacement is for genuine damage, not for merely having a surface or a
+            // benign condition ("fine", "new", "none"). A documented-but-undamaged object and an
+            // all-clear ("windows are fine") produce no work; a cleaning note produces a cleaning item.
+            val damaged = water || mold || DAMAGE_WORDS.any { it in condition }
+
+            if (cleaning && !damaged) add("CLEANING", 1.0, "surface/fixture cleaning")
+
+            val rr = if (!damaged) null else when {
                 "ceiling" in material -> "REMOVE_REPLACE_CEILING_DRYWALL"
                 "subfloor" in material -> "REPLACE_SUBFLOOR"
                 "carpet" in material -> "REMOVE_REPLACE_CARPET"
@@ -51,15 +58,13 @@ class LineItemMapper {
             }
             rr?.let { add(it, area, "material: ${obj.text(FieldKeys.SURFACE) ?: obj.name.value}") }
 
-            val water = WATER_WORDS.any { it in condition }
-            val mold = "mold" in condition || "mildew" in condition
             if (water || mold) {
                 add("ANTIMICROBIAL_TREATMENT", area, "moisture/microbial risk")
                 add("AIR_MOVER", DEFAULT_DRYING_DAYS, "structural drying")
                 add("DEHUMIDIFIER", DEFAULT_DRYING_DAYS, "structural drying")
             }
             if (mold) add("CONTAINMENT_BARRIER", 1.0, "contain mold during remediation")
-            if (rr != null || water || mold) add("DEBRIS_HAULING", 1.0, "dispose of removed material")
+            if (rr != null) add("DEBRIS_HAULING", 1.0, "dispose of removed material")
         }
         return acc.values.toList()
     }
@@ -67,6 +72,12 @@ class LineItemMapper {
     private companion object {
         const val DEFAULT_DRYING_DAYS = 3.0
         val WATER_WORDS = listOf("water", "stain", "moist", "flood", "leak", "wet", "damp")
+        val CLEAN_WORDS = listOf("clean", "dirty", "soil", "grime", "grimy", "dust")
+        val DAMAGE_WORDS = listOf(
+            "crack", "hole", "broken", "break", "rot", "missing", "damage",
+            "burn", "dent", "warp", "gap", "collapse", "tear", "torn",
+            "swollen", "swell", "bulge", "soft", "sag", "buckle",
+        )
         val APPLIANCE_WORDS = listOf(
             "furnace", "hvac", "dishwasher", "washer", "dryer", "refrigerator",
             "fridge", "boiler", "appliance", "unit",

@@ -96,6 +96,38 @@ class LineItemMapperTest {
     }
 
     @Test
+    fun `an all-clear finding yields no demolition or haul`() {
+        val items = mapper.map(listOf(obj("window", surface = "glass", damageType = "none")))
+        val codes = items.map { it.code }
+        assertFalse(codes.contains("GENERAL_DEMOLITION"), codes.toString())
+        assertFalse(codes.contains("DEBRIS_HAULING"), codes.toString())
+        assertTrue(items.isEmpty(), "a fine window is documented, not demolished: $codes")
+    }
+
+    @Test
+    fun `a documented object with a surface but no damage yields no line items`() {
+        val items = mapper.map(listOf(obj("almari", surface = "wood")))
+        assertTrue(items.isEmpty(), "a brand-new wardrobe needs no work: ${items.map { it.code }}")
+    }
+
+    @Test
+    fun `a needs-cleaning finding maps to a cleaning item, not demolition`() {
+        val items = mapper.map(listOf(obj("sink", surface = "ceramic", damageType = "needs cleaning")))
+        val codes = items.map { it.code }
+        assertTrue(codes.contains("CLEANING"), codes.toString())
+        assertFalse(codes.contains("GENERAL_DEMOLITION"), codes.toString())
+        assertFalse(codes.contains("DEBRIS_HAULING"), codes.toString())
+    }
+
+    @Test
+    fun `genuine damage still maps to demolition and haul`() {
+        val items = mapper.map(listOf(obj("wall", surface = "drywall", damageType = "large crack", area = 12.0)))
+        val codes = items.map { it.code }
+        assertTrue(codes.contains("REMOVE_REPLACE_DRYWALL"), codes.toString())
+        assertTrue(codes.contains("DEBRIS_HAULING"), codes.toString())
+    }
+
+    @Test
     fun `every line item is drawn from the catalogue`() {
         val items = mapper.map(listOf(obj("north wall", surface = "drywall", damageType = "water", area = 32.0)))
         assertTrue(items.all { it.code in LineItemCatalog.specs.keys })
