@@ -22,9 +22,8 @@ dependencyResolutionManagement {
 
 rootProject.name = "FieldCapture"
 
-// Pure-Kotlin/JVM domain + eval modules build without the Android SDK.
+// Pure-Kotlin/JVM domain module builds without the Android SDK.
 include(":domain")
-include(":eval")
 
 // The Android app: a thin DAT host that runs the :domain core loop live,
 // fed by the mock camera (prerecorded video) on the emulator.

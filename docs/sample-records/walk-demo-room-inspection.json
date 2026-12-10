@@ -1,0 +1,200 @@
+{
+    "jobId": "job-1796892300200",
+    "createdAt": "2026-12-10T08:45:00.200474Z",
+    "site": null,
+    "captures": [
+        {
+            "intent": "This is in Almari.",
+            "transcript": "This is in Almari.",
+            "objects": [
+                {
+                    "name": {
+                        "value": "Almari",
+                        "confidence": 0.99
+                    },
+                    "category": {
+                        "value": "furniture",
+                        "confidence": 0.95
+                    },
+                    "fields": {
+                        "surface": {
+                            "value": "wood",
+                            "confidence": 0.9
+                        }
+                    }
+                }
+            ],
+            "evidence": [
+                {
+                    "frameId": "f112",
+                    "timeUs": 4583255,
+                    "qualityScore": 0.331213236130863
+                },
+                {
+                    "frameId": "f45",
+                    "timeUs": 1791633,
+                    "qualityScore": 0.33231817385561047
+                },
+                {
+                    "frameId": "f69",
+                    "timeUs": 2791611,
+                    "qualityScore": 0.31804306529558335
+                }
+            ],
+            "belowQualityBar": true,
+            "qualityNote": "poorly framed — move closer to fill the frame"
+        },
+        {
+            "intent": "This sink needs some cleaning.",
+            "transcript": "This sink needs some cleaning.",
+            "objects": [
+                {
+                    "name": {
+                        "value": "sink",
+                        "confidence": 0.99
+                    },
+                    "category": {
+                        "value": "plumbing fixture",
+                        "confidence": 0.95
+                    },
+                    "fields": {
+                        "make": {
+                            "value": "P-ware",
+                            "confidence": 0.95
+                        },
+                        "room": {
+                            "value": "bathroom",
+                            "confidence": 0.9
+                        },
+                        "surface": {
+                            "value": "ceramic",
+                            "confidence": 0.9
+                        },
+                        "damage_type": {
+                            "value": "needs cleaning",
+                            "confidence": 0.95
+                        }
+                    }
+                }
+            ],
+            "evidence": [
+                {
+                    "frameId": "f312",
+                    "timeUs": 12958122,
+                    "qualityScore": 0.34540894872111116
+                },
+                {
+                    "frameId": "f289",
+                    "timeUs": 11999800,
+                    "qualityScore": 0.32192027846157756
+                },
+                {
+                    "frameId": "f269",
+                    "timeUs": 11166477,
+                    "qualityScore": 0.3112949694706541
+                }
+            ],
+            "belowQualityBar": true,
+            "qualityNote": "poorly framed — move closer to fill the frame"
+        },
+        {
+            "intent": "Hanger needs a screw.",
+            "transcript": "Hanger needs a screw.",
+            "objects": [
+                {
+                    "name": {
+                        "value": "Hanger",
+                        "confidence": 0.95
+                    },
+                    "category": {
+                        "value": "Hardware",
+                        "confidence": 0.9
+                    },
+                    "fields": {
+                        "damage_type": {
+                            "value": "Needs a screw",
+                            "confidence": 0.95
+                        },
+                        "surface": {
+                            "value": "Wall",
+                            "confidence": 0.85
+                        }
+                    }
+                }
+            ],
+            "evidence": [
+                {
+                    "frameId": "f482",
+                    "timeUs": 20208000,
+                    "qualityScore": 0.3305877014218474
+                },
+                {
+                    "frameId": "f451",
+                    "timeUs": 18916355,
+                    "qualityScore": 0.3052222472843251
+                },
+                {
+                    "frameId": "f434",
+                    "timeUs": 18208033,
+                    "qualityScore": 0.3043160616270984
+                }
+            ],
+            "belowQualityBar": true,
+            "qualityNote": "poorly framed — move closer to fill the frame"
+        },
+        {
+            "intent": "Windows are fine.",
+            "transcript": "Windows are fine.",
+            "objects": [
+                {
+                    "name": {
+                        "value": "window",
+                        "confidence": 0.99
+                    },
+                    "category": {
+                        "value": "fixture",
+                        "confidence": 0.95
+                    },
+                    "fields": {
+                        "surface": {
+                            "value": "glass",
+                            "confidence": 0.95
+                        },
+                        "damage_type": {
+                            "value": "none",
+                            "confidence": 0.9
+                        }
+                    }
+                }
+            ],
+            "evidence": [
+                {
+                    "frameId": "f588",
+                    "timeUs": 24624600,
+                    "qualityScore": 0.35311697482898097
+                },
+                {
+                    "frameId": "f619",
+                    "timeUs": 25916244,
+                    "qualityScore": 0.3645688206375169
+                },
+                {
+                    "frameId": "f615",
+                    "timeUs": 25749577,
+                    "qualityScore": 0.362981072319986
+                }
+            ],
+            "belowQualityBar": true,
+            "qualityNote": "poorly framed — move closer to fill the frame"
+        }
+    ],
+    "lineItems": [
+        {
+            "code": "CLEANING",
+            "description": "Clean affected surface or fixture",
+            "quantity": 1.0,
+            "unit": "each",
+            "rationale": "surface/fixture cleaning"
+        }
+    ]
+}

@@ -37,7 +37,7 @@ Three findings from the DAT docs shape everything — see the one-page
    publishing"), so they aren't a shippable voice path even on real glasses today.
 3. **A device disconnect is terminal.** `DeviceSession` goes to `STOPPED` with no auto-reconnect, so
    recovery means building a *new* session and re-attaching the camera. The app does exactly that
-   (`DatController`, exercised by the **Simulate disconnect** button).
+   (`DatController`, exercised by the **Drop** button during a live session).
 
 ## Architecture (one diagram)
 
@@ -47,56 +47,44 @@ Three findings from the DAT docs shape everything — see the one-page
                                           (+ Gemini narration classifier)          │
                                                                                   ▼
  Mock Device Kit ──► DAT DeviceSession ──► Camera Stream ──────────────────► gate + select
- (bundled/picked video        │ (lifecycle,            (frames during a command →
-  → on-device H.265)          │  disconnect            QualityGate scores each →
-                             │  recovery)             BestFrameSelector → top-K,
-                             │                         coverage-aware)
+ (bundled/picked video        │ (start/pause/          (±1.5s window →
+  → on-device H.265)          │  resume/stop +          QualityGate scores each →
+                             │  disconnect            BestFrameSelector → top-K)
+                             │  recovery)                      │
                              │                                 │
-                             │        online ──► Extractor (real Gemini 2.5 Flash)
-                             │                   fields + per-field confidence
+                             │        online ──► parallel:
+                             │                   ├─ GeminiExtractor (2.5 Flash) → fields + conf.
+                             │                   └─ GeminiDecisionFrameChooser (decision-1) → photo
                              │                                 │
-                             │        offline ──► CaptureQueue (file-backed, durable)
-                             │                   drains on reconnect ──────┐
-                             ▼                                             ▼
-                      findings screen                      JobRecord + LineItemMapper
-                      (Compose UI)                                        │
-                                                 one JSON job record per walk ◄──┘
+                             │        offline / IOException ──► CaptureQueue (file-backed, durable)
+                             │                                  drains on reconnect ──────┐
+                             ▼                                                          ▼
+                      findings + Job JSON modal                        JobRecord + LineItemMapper
+                      (Compose UI + .json file)                        one JSON job record per walk
 ```
 
 **Layering.** A thin **`:app`** module (Android / Compose / coroutines) wraps the DAT SDK and the
 phone services (camera, mic). *All* the scoring-critical logic lives in a pure-Kotlin **`:domain`**
-module and a JVM **`:eval`** harness that run **without** the emulator — so the quality gate,
-best-frame selection, command parsing, extraction contract, offline queue, and job-record mapping are
-unit-tested on the JDK (**95 tests**) and evaluated against a fixed frame set. Same `CapturePipeline`
-runs in the app and in the eval/sample generators.
+module that runs **without** the emulator — so the quality gate, best-frame selection, command
+parsing, extraction contract, offline queue, and job-record mapping are unit-tested on the JDK
+(**84 tests**). The same `CapturePipeline` runs in the app and produced the sample record.
 
 | Module | What's in it | Tests |
 |---|---|---|
-| `:domain` | `CapturePipeline`, `QualityGate`, `BestFrameSelector`, `CommandParser`, `WalkthroughPlanner` + `NarrationClassificationJson` + `DeepgramTranscript` (audio→commands/narration), `Extractor` interface, `LineItemMapper` + catalogue, `JobRecord`, `FileCaptureQueue` + `QueueProcessor`, `SizeEstimator` | 78 |
-| `:eval` | field-accuracy scoring, gate-threshold calibration, cost model, JVM Gemini extractor, sample-record generator | 17 |
-| `:app` | `DatController` (DAT lifecycle + recovery), `HevcVideoTranscoder` (pick-any-video → H.265, on device), `GeminiExtractor`, `GeminiNarrationClassifier`, `VoiceInput` (mic STT), `DeepgramClient` + `AudioTrackExtractor` (audio-track STT), `CaptureViewModel`, Compose findings UI | — |
+| `:domain` | `CapturePipeline`, `QualityGate`, `BestFrameSelector`, `FrameChooser`, `CommandParser`, `WalkthroughPlanner` + `NarrationClassificationJson` + `DeepgramTranscript` (audio→commands/narration), `Extractor` interface, `LineItemMapper` + catalogue, `JobRecord`, `FileCaptureQueue` + `QueueProcessor`, `SizeEstimator` | 84 |
+| `:app` | `DatController` (DAT lifecycle: start/pause/resume/stop + recovery), `HevcVideoTranscoder` (pick-any-video → H.265, on device), `GeminiExtractor`, `GeminiDecisionFrameChooser` (`gemini-decision-1`), `GeminiNarrationClassifier`, `VoiceInput` (mic STT), `DeepgramClient` + `AudioTrackExtractor` (audio-track STT), `CaptureViewModel`, Compose findings + Job JSON UI | — |
 
 ## Setup (JDK-only path needs no Android SDK)
 
-Prerequisites: **JDK 21**. For the Android app and the real-extraction evals: an **Android SDK** +
-an **x86_64 API 35+ emulator**, and **ImageMagick** (only to regenerate the eval fixtures). The
-bundled walk-through already ships as H.265; a video **picked in the app is transcoded to H.265
+Prerequisites: **JDK 21**. For the Android app: an **Android SDK** + an **x86_64 API 35+ emulator**.
+The bundled walk-through already ships as H.265; a video **picked in the app is transcoded to H.265
 on-device** (`HevcVideoTranscoder`), so no desktop FFmpeg step is needed to feed the mock.
 
 ```bash
-# 1. Pure-Kotlin domain logic + eval harness — no Android, no network:
-./gradlew :domain:test :eval:test        # 95 tests
+# 1. Pure-Kotlin domain logic — no Android, no network:
+./gradlew :domain:test        # 84 tests
 
-# 2. Offline eval (gate calibration + projected cost) — no network:
-./gradlew :eval:run
-
-# 3. Real eval: live Gemini accuracy, cost & latency (writes docs/eval-report.md):
-./gradlew :eval:run -Pgemini
-
-# 4. Regenerate the 3 sample job records from the real pipeline:
-./gradlew :eval:samples -Pgemini
-
-# 5. Build + install the Android app on a running emulator:
+# 2. Build + install the Android app on a running emulator:
 ./gradlew :app:installDebug
 ```
 
@@ -110,58 +98,58 @@ deepgram_api_key=YOUR_DEEPGRAM_KEY   # optional — enables audio-track → comm
 ```
 
 The Deepgram key is only ever sent to `api.deepgram.com`. Without it, the app still runs on the
-mic / typed / quick-command paths; the "Walk-through audio → commands" control simply stays hidden.
+phone-mic path (`Speak command` when a `SpeechRecognizer` is present).
 
-The key is read via `BuildConfig` (app) and the Gradle `environment` (eval); it is only ever sent to
-`generativelanguage.googleapis.com` as the `x-goog-api-key` header.
+The key is read via `BuildConfig`; it is only ever sent to `generativelanguage.googleapis.com` as the
+`x-goog-api-key` header (both `gemini-2.5-flash` and `gemini-decision-1`).
 
 ## What's built
 
 | Area | State |
 |------|-------|
-| Repo + Gradle + `:domain` / `:eval` / `:app` modules | ✅ building & tested (95 tests) |
-| DAT session lifecycle + **disconnect → recovery** (new session, re-add camera) | ✅ `DatController`, live on the emulator |
-| Pick **any** video in the app → **on-device H.265 transcode** → mock camera feed (or stream the bundled sample) | ✅ `HevcVideoTranscoder`, verified on the emulator |
-| Camera stream (mock H.265 video) → quality gate → coverage-aware best-frame selection, **always surfaces the best available frame (flagged, never dropped)** | ✅ done |
-| Three voice commands: phone-mic STT + parser | ✅ `VoiceInput` + `CommandParser` (see caveat) |
+| Repo + Gradle + `:domain` / `:app` modules | ✅ building & tested (84 tests) |
+| DAT session lifecycle (**start / pause / resume / stop** + **disconnect → recovery**) | ✅ `DatController` + live session controls |
+| Pick **any** video in the app → **on-device H.265 transcode** (CFR 24fps) → mock camera feed (or stream the bundled sample) | ✅ `HevcVideoTranscoder`, verified on the emulator |
+| Camera stream → quality gate → coverage-aware best-frame selection → **parallel `gemini-decision-1` photo pick** (always surfaces best available, flagged) | ✅ done |
+| Three voice commands: phone-mic STT + parser | ✅ `VoiceInput` + `CommandParser` (shown when `SpeechRecognizer` is available) |
 | Audio-driven captures: transcribe the walk-through's **own audio track** (Deepgram) → explicit commands **+ Gemini-classified natural narration**, replayed in sync | ✅ `DeepgramClient` → `DeepgramTranscript` → `WalkthroughPlanner` → `GeminiNarrationClassifier`, verified on the emulator |
 | Extraction: **real Gemini 2.5 Flash**, generic/open objects, per-field confidence | ✅ done |
-| JSON job record + draft line items (14-code catalogue, generic mapper) | ✅ done — [3 samples](docs/sample-records/) |
-| Offline capture queue: file-backed, drains on reconnect, survives process death | ✅ done |
-| Eval harness + report: per-field accuracy, gate calibration, 5 worst failures, cost & latency | ✅ [eval-report.md](docs/eval-report.md) |
-| Stretch: cost & latency ($/job + capture→record) | ✅ measured (eval §5) |
-| Stretch: size-without-depth | ✅ `SizeEstimator` (pinhole), tested, with reported error bounds |
+| JSON job record + draft line items (14-code catalogue) + in-app **Job JSON** modal & disk export | ✅ done — [sample record](docs/sample-records/walk-demo-room-inspection.json) from the demo walk |
+| Offline capture queue: file-backed, auto-detects `ConnectivityManager` / `IOException` + manual toggle, drains on reconnect | ✅ done |
+| Eval report, measured on the real demo walk: findings, gate flags, frame-decision, cost & latency | ✅ [eval-report.md](docs/eval-report.md) |
+| Stretch: cost & latency ($/finding + capture→record) | ✅ measured (eval §4) |
+| Stretch: size-without-depth | ⚠️ `SizeEstimator` pinhole model tested in `:domain`; not yet calibrated against tape-measured field areas |
 
 **Extraction is deliberately generic:** the VLM finds any number of objects, names each itself, and
 fills an open set of scored fields — the app code has no nameplate/damage/note types; the spoken
 command is only an intent hint. On-device OCR and SAM2 (for size) were researched and deferred;
-VLM-only for now, behind a pluggable `Extractor` interface with the same contract in app and eval.
+VLM-only for now, behind a pluggable `Extractor` interface.
 
 ## Headline eval numbers
 
-Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regenerate with
-`./gradlew :eval:run -Pgemini`).
+Measured on the real demo walk-through (four findings), full detail in
+**[docs/eval-report.md](docs/eval-report.md)**.
 
-- **Gate:** calibrated thresholds separate 20 usable / 22 unusable frames at **100%** balanced accuracy.
-- **Extraction accuracy (real Gemini):** **100%** per-field on the frames the gate keeps (normal +
-  low-light, 32 fields); **31%** on degraded frames (motion blur / glare) — which the gate rejects
-  *before* extraction. That gap is the measured payoff of gating.
-- **Confidence is not a guarantee:** the one wrong-but-returned field came back at 85% confidence, so
-  a score alone can't auto-accept — unreadable fields are omitted rather than guessed (the safer failure).
-- **Cost:** **$0.0019 / capture**, **~$0.015 / 8-capture job** (Gemini 2.5 Flash, $0.30/$2.50 per 1M).
-- **Latency:** capture→record mean **~2.0s**, p90 ~2.4s (emulator + network; a real device differs).
-- **Halving the cost:** frames dominate input tokens — sending the single best frame instead of 3
-  cuts input tokens ~67% and most fields survive. Output is already small.
+- **Findings:** all four objects (Almari, sink, hanger, window) named to match what was said and each
+  matched to a frame that shows it, verified by eye. One real clip, four findings — correctness by
+  inspection, not a scored accuracy percentage (see §5 for why, and the honest limit).
+- **Gate:** the clip is a real handheld walk, so all four captures came in **below the quality bar**
+  (scores 0.31–0.36) and were kept as "best available" with the flag, not dropped.
+- **Frame decision (`gemini-decision-1`):** picks the frame that shows the named object over a sharper
+  neighbour (e.g. the "almari" note: the wardrobe frame at 0.58 over the window frame at 0.24).
+- **Cost:** **$0.00165 / finding** (extraction $0.00131 + decision $0.00034), **~$0.0066** for this walk.
+- **Latency:** capture→record **~2.4s** per finding (emulator + network; a real device differs).
+- **Halving the cost:** image tokens dominate extraction input — running extraction on the single
+  decision-picked frame instead of all three cuts its input ~⅔ with little loss.
 
 ## Honest caveats
 
-- **Live voice can't be shown on a bare/headless emulator.** The adapter (`VoiceInput` over Android
-  `SpeechRecognizer`), the mic UI, availability detection, and the runtime `RECORD_AUDIO` request are
-  all built and wired, and the pipeline a recognized transcript drives is identical to the typed/tapped
-  one. But a headless emulator has no microphone audio source, so no transcript can be produced there —
-  the documented reason the **injectable transcript** path (text field + quick-command chips, also what
-  the eval uses) is the reproducible one. Live mic capture needs a real device or an emulator with mic
-  passthrough.
+- **Live voice needs a real microphone / recognizer.** The adapter (`VoiceInput` over Android
+  `SpeechRecognizer`), runtime `RECORD_AUDIO` + `BLUETOOTH_CONNECT` requests, and the `Speak command`
+  button are all built and wired (shown whenever `SpeechRecognizer.isRecognitionAvailable` is true).
+  Because a headless emulator has no real mic audio input, the reproducible hands-free path on the
+  emulator is the walk-through clip's own audio track transcribed by Deepgram and injected into DAT
+  `Speech`.
 - **Audio-driven captures transcribe the clip's *audio track*, not the glasses mic.** The app
   extracts the walk-through video's audio on-device, sends it to **Deepgram** (the cloud-STT adapter
   the design anticipated), then `WalkthroughPlanner` turns explicit commands **and** Gemini-classified
@@ -181,12 +169,13 @@ Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regene
   H.265** (an H.264 pick produces zero streamed frames — see the research memo).
 - **The quality gate flags, it doesn't drop.** A capture always surfaces the best frame available in
   its window; if none clears the bar, that frame is shown with an honest **"best available — low
-  quality frame"** caution rather than discarding the tech's only evidence. The gate's pass/fail is
-  still what the eval uses to measure gate separation.
+  quality frame"** caution rather than discarding the tech's only evidence. On the demo walk every
+  finding came in below the bar and is flagged (eval §2).
 - **Latency is measured on an emulator**, not on glasses — reported as such.
-- **Eval fixtures are synthetic** (seeded ImageMagick renders with known ground truth), so accuracy is
-  measured against labels we control, not a field photo set. They're deterministic and regenerable;
-  the extraction calls are real.
+- **The eval is one real walk, not a labelled accuracy study.** It reports what the real clip produced
+  (findings, gate flags, the frame decision) and measured cost and latency. With four unlabelled
+  findings there's no ground-truth set to score a per-field accuracy percentage; a labelled real-photo
+  set is the next step.
 - **Size-without-depth is a cross-check, not a tape measure.** `SizeEstimator` (pinhole model:
   known-FOV + assumed working distance) estimates a damage region's area in ft² from one frame's
   subject coverage. Its dominant error is the *assumed* distance, and area scales with distance
@@ -196,9 +185,8 @@ Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regene
 
 ## What I'd do with two more weeks
 
-1. **Field-photo eval set.** Replace synthetic fixtures with real nameplate/damage photos across
-   lighting and angles; re-calibrate the gate and re-measure accuracy — the current 100% reflects
-   clean synthetic frames and will (honestly) drop.
+1. **Labelled eval set.** Collect real nameplate/damage photos across lighting and angles with
+   ground-truth labels, then measure per-field accuracy and re-calibrate the gate against them.
 2. **Live voice on a device.** Validate STT end-to-end on real hardware, add partial-result barge-in
    and a confirmation read-back, and measure STT word-error on the three command grammars.
 3. **Best-frame → cost.** Act on the eval's finding: send the single best frame by default, fall back
@@ -210,10 +198,10 @@ Full method and tables in **[docs/eval-report.md](docs/eval-report.md)** (regene
 
 ## AI tools used
 
-- **Claude Code** (this build): architecture, TDD of the `:domain`/`:eval` logic, the DAT mock
-  integration, the Gemini extractor, the Compose UI, the eval harness, and this documentation.
+- **Claude Code** (this build): architecture, TDD of the `:domain` logic, the DAT mock integration,
+  the Gemini extractor, the Compose UI, and this documentation.
 - **Context7 / web search**: Gemini REST API shape and pricing, DAT SDK specifics, Android
   `SpeechRecognizer` details, Deepgram `/v1/listen` (utterances), and Android `MediaCodec` buffer-mode
   H.265 transcoding.
-- The three sample records in `docs/sample-records/` and `docs/eval-report.md` are **generated by the
-  real pipeline**, not hand-written.
+- The sample record in `docs/sample-records/` and the numbers in `docs/eval-report.md` come from
+  **real app runs** on the demo walk, not hand-written or synthetic.

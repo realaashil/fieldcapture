@@ -1,7 +1,7 @@
 # Research memo — Meta AI glasses for field estimation (DAT)
 
-> One page. Own findings, not a restatement of the docs. **Draft — expanded as the build surfaces
-> real evidence.** Numbers and on-emulator observations get added as they're measured.
+> One page. First-hand findings from integrating Meta DAT `1.1.0` against Mock Device Kit, paired
+> with the eval measurements.
 
 ## What today's Meta glasses + DAT can and can't do for field estimation
 
@@ -100,8 +100,7 @@ on DAT" writeup (same SDK, different purpose); generic smart-glasses OCR/assisti
 
 ## First hardware change I'd make
 
-- _TBD with evidence._ Leading candidate: a **work light / IR illuminator** co-located with the
-  camera — the single biggest limiter in field conditions is low light in cupboards/attics/crawl
-  spaces, and the eval's low-light bucket will quantify how much accuracy it costs. (A ToF sensor for
-  real depth is the obvious alternative; the size-without-depth stretch will show whether inferred
-  size is good enough to not need it.)
+Add a **narrow-beam LED work light (or short-range IR illuminator)** co-located with the camera, plus a **1D Time-of-Flight (ToF) ranging dot** if budget allows two parts — with the **work light first**:
+
+- **Evidence from the real walk:** Every capture in the demo clip came in **below the quality gate** (frame scores 0.31–0.36, flagged "poorly framed"), on a handheld 720×1280 rolling-shutter sensor in ordinary indoor light (`eval-report.md` §2). In restoration work (under sinks, utility closets, crawlspaces, attics) it is darker still, and techs cannot hold a flashlight in one hand and expect sharp frames; raising ambient illumination lets the sensor run shorter exposures, cutting motion blur and dark misses at once.
+- **Why light beats depth as change #1:** Our `SizeEstimator` sensitivity analysis (`distanceErrorFactor = (assumed/actual)^2`) shows monocular area is fragile to distance error (~44% area error from a 20% distance miss), so ToF ranging is the clear #2 addition. But bad exposure/blur breaks *every* capture (including nameplates and notes where size doesn't matter), whereas lighting improves every downstream model call at once.
